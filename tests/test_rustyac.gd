@@ -10,6 +10,16 @@ const TICK := 1.0 / 60.0
 func _initialize() -> void:
 	quit(_run())
 
+func _spawn(model: String, data: String, rx: float, rz: float, half: float, pos: Vector3, yaw: float):
+	var car = ClassDB.instantiate("RustyACCar")
+	root.add_child(car)
+	var err := str(car.load_car(data, rx, rz, half))
+	if err != "":
+		print("TEST_FAIL load_car: ", err)
+		return null
+	car.reset_car(pos, yaw)
+	return car
+
 func _run() -> int:
 	var model := "ks_toyota_gt86"
 	for arg in OS.get_cmdline_user_args() + OS.get_cmdline_args():
@@ -22,26 +32,24 @@ func _run() -> int:
 	if not ClassDB.class_exists("RustyACCar"):
 		print("TEST_FAIL RustyACCar class not registered (GDExtension not loaded)")
 		return 1
-	var car = ClassDB.instantiate("RustyACCar")
-	root.add_child(car)
 
-	var err := str(car.load_car(data))
-	if err != "":
-		print("TEST_FAIL load_car: ", err)
+	# --- 1) Asphalt everywhere (huge ring): step clock, acceleration, braking. ---
+	var car = _spawn(model, data, 55.0, 400.0, 5.0, Vector3(55.0, 0.0, 0.0), PI)
+	if car == null:
 		return 1
-	car.reset_car(Vector3(55.0, 0.0, 0.0), PI)
 	var steps0 := int(car.get_step_count())
 	print("LOADED model=%s data=%s steps_after_spawn=%d" % [model, data, steps0])
+	var ok := steps0 == 940
 
-	# 1) One second of 60 Hz ticks, no input: 333 (or 334) AC steps of 3 ms each.
+	# One second of 60 Hz ticks, no input: 333 (or 334) AC steps of 3 ms each.
 	for i in 60:
 		car.set_controls(0.0, 0.0, 0.0)
 		car.advance(TICK)
 	var steps1 := int(car.get_step_count()) - steps0
 	print("ONE_SECOND_STEPS ", steps1)
-	var ok := steps1 == 333 or steps1 == 334
+	ok = ok and (steps1 == 333 or steps1 == 334)
 
-	# 2) Full throttle for 6 seconds: the car must accelerate and drive forward (+Z here).
+	# Full throttle for 6 seconds: the car must accelerate and drive forward (+Z here).
 	var t0 := Time.get_ticks_usec()
 	for i in 360:
 		car.set_controls(0.0, 1.0, 0.0)
@@ -50,18 +58,33 @@ func _run() -> int:
 	var steps2 := int(car.get_step_count()) - steps0 - steps1
 	var st: Dictionary = car.get_state()
 	var pos: Vector3 = st.get("position", Vector3.ZERO)
-	var speed := float(st.get("speed_kmh", 0.0))
-	print("ACCEL speed_kmh=%.1f pos=(%.2f, %.2f, %.2f) gear=%d rpm=%d steps=%d" % [speed, pos.x, pos.y, pos.z, int(st.get("gear", 0)), int(st.get("rpm", 0)), steps2])
+	var asphalt_kmh := float(st.get("speed_kmh", 0.0))
+	print("ASPHALT speed_kmh=%.1f pos=(%.2f, %.2f, %.2f) gear=%d rpm=%d on_track=%s" % [asphalt_kmh, pos.x, pos.y, pos.z, int(st.get("gear", 0)), int(st.get("rpm", 0)), str(st.get("on_track", false))])
 	print("PERF steps=%d wall_us=%d us_per_step=%.2f" % [steps2, us, float(us) / float(maxi(steps2, 1))])
-	ok = ok and speed > 50.0 and pos.z > 40.0
+	ok = ok and asphalt_kmh > 50.0 and pos.z > 40.0 and bool(st.get("on_track", false))
 
-	# 3) Brake to a stop: speed must come back down.
+	# Brake to a stop: speed must come back down.
 	for i in 300:
 		car.set_controls(0.0, 0.0, 1.0)
 		car.advance(TICK)
 	var stopped := float(car.get_state().get("speed_kmh", 0.0))
 	print("BRAKE speed_kmh=%.2f" % stopped)
 	ok = ok and stopped < 5.0
+	car.queue_free()
+
+	# --- 2) The real oval: start on the grass inside the ring, same throttle. ---
+	var grass = _spawn(model, data, 55.0, 35.0, 5.0, Vector3(0.0, 0.0, 0.0), 0.0)
+	if grass == null:
+		return 1
+	for i in 360:
+		grass.set_controls(0.0, 1.0, 0.0)
+		grass.advance(TICK)
+	var gs: Dictionary = grass.get_state()
+	var grass_kmh := float(gs.get("speed_kmh", 0.0))
+	print("GRASS speed_kmh=%.1f on_track=%s" % [grass_kmh, str(gs.get("on_track", true))])
+	# AC's [GRASS] surface (grip 0.6) must actually be read by the tyres: slower launch.
+	ok = ok and not bool(gs.get("on_track", true)) and grass_kmh < asphalt_kmh * 0.85
+	grass.queue_free()
 
 	print("TEST_OK" if ok else "TEST_FAIL")
 	return 0 if ok else 1

@@ -10,7 +10,7 @@
   - 渲染时 `sample_transform()` 在最近两步之间插值；
   - 自动离合 + 自动变速箱（手机没有离合/档杆），出生流程照搬游戏：落地静置 400 步 → 升档脉冲 10 步进 1 档 → 稳定 60 步；
   - 坐标：AC 左手系（+Z 车头）↔ Godot 右手系（-Z 车头），转换在扩展里做。
-- 地面是 AC 测试台的无限平面（`Ground::Flat`，y=0），所以现在没有护栏/赛道碰撞：赛道和护栏只是画面，车可以开出去。接真实赛道需要 kn5 物理网格（rustyAC 的 `Track` + `TrackGround`），还没做。
+- 地面：桥里自己实现了 AC 的 `RayTrackCollisionProvider`（`OvalGround`），平面 y=0，椭圆沥青环（半径 55/35 m、半宽 5 m，与 `scripts/track_builder.gd` 一致）；环外是 AC 原版 `surfaces.ini` 的 `[GRASS]` 表面（抓地 0.6、脏污、颠簸），轮胎每步都通过这个接口取地面，冲出赛道会明显掉抓地、打滑。护栏仍然只是画面：还没有墙体碰撞（那要 kn5 物理网格 `Track` + `TrackGround`），车能穿过护栏开出去。
 - 车辆数据从你自己电脑上的 Assetto Corsa 安装读取（`content/cars/<model>/data`，`data.acd` 由 rustyAC 原地解密），**本仓库不包含任何 Kunos / Assetto Corsa 资源**。查找顺序：环境变量 `RUSTYAC_CAR_DATA` → `res://car_data/<model>/data`（已 gitignore，可放自己的副本）→ `AC_ROOT` → Steam 库里的 `steamapps/common/assettocorsa`。
 - 默认车 `ks_toyota_gt86`，可用 `--car=<model>`（引擎参数或 `--` 后的用户参数）或环境变量 `RUSTYAC_CAR` 换车。实测可加载：`ks_toyota_gt86`、`ks_mazda_mx5_nd`、`bmw_z4`、`bmw_m3_e92`、`abarth500`、`ks_porsche_718_cayman_s`、`ferrari_458`。rustyAC 不支持的（四驱、KERS/ERS、后轮转向、strut/axle 悬挂等）会在加载时返回原因。
 
@@ -45,15 +45,17 @@ cp target/release/rustyac_bridge.dll ../../addons/rustyac_physics/bin/rustyac_br
 
 - 工具链：Rust 1.97.0（`rustup toolchain install 1.97.0-x86_64-pc-windows-gnu`），本机没有 MSVC，所以用 GNU 工具链 + MSYS2 ucrt64 gcc 16.2。
 - 依赖：`godot` 0.5.6（gdext，`api-4-7` 预编译绑定，Godot 4.8 运行时正常加载）+ 内嵌的 rustyAC 四个 crate（`third_party/rustyAC/crates/`：`rustyac-physics`、`rustyac-math`、`rustyac-ode`、`rustyac-content`，来自 rustyAC `ac7ec2f`）。
-- 实测（Windows 桌面，本机）：每 3 ms 步约 **10~16 µs**（GT86 ≈ 12 µs，718 Cayman S ≈ 16 µs），60 fps 下每帧 5~6 步 ≈ 0.07 ms，占比可忽略。
+- 实测（Windows 桌面，RTX 4070 笔记本，release）：每 3 ms 步约 **10~16 µs**（GT86 ≈ 12~14 µs，718 Cayman S ≈ 16 µs），60 fps 下每帧 5~6 步 ≈ 0.08 ms，占比可忽略。
 
 ## 测试
 
 ```bash
-# 扩展冒烟测试：加载车 → 1 秒 333 步 → 全油门 6 秒 → 刹停
+# 扩展冒烟测试：加载车 → 1 秒正好 333 步 → 全油门 6 秒（沥青 78 km/h）→ 刹停
+# → 同条件草地起步（54 km/h，验证 [GRASS] 表面真的被轮胎读到）→ 打印每步耗时
 godot --headless --path . -s tests/test_rustyac.gd -- --car=ks_toyota_gt86
 
-# 端到端：加载真实主场景，全油门 4 秒，检查 Car 节点位移与 HUD
+# 端到端：加载真实主场景，用简易纯追踪转向沿椭圆跑 10 秒（全程不出界），
+# 检查 Car 节点位移、速度、HUD
 godot --headless --fixed-fps 60 --path . -s tests/test_scene.gd
 ```
 

@@ -17,9 +17,9 @@ use godot::builtin::{Basis, GString, Quaternion, Transform3D, VarDictionary, Vec
 use godot::classes::Node3D;
 use godot::prelude::*;
 
-use rustyac_physics::car::replay::Ground;
 use rustyac_physics::car::vanilla_car::{ScriptedDevice, VanillaCar};
 use rustyac_physics::car::ChassisEnvironment;
+use rustyac_physics::tyre::{RayCastResult, RayTrackCollisionProvider, SurfaceDef};
 use rustyac_physics::vecmath::{Mat44f, Vec3f};
 
 /// AC's physics step, s (333.33 Hz), as rustyAC's `DT`.
@@ -46,18 +46,77 @@ fn ac_to_godot_pos(p: Vec3f) -> Vector3 {
 }
 
 /// AC body matrix (row 0..2 = the body's x/y/z axes in world space) -> Godot basis.
+/// World: flip Z. Local: AC's forward is +Z, Godot's forward is -Z, so the local Z
+/// axis is flipped too (the basis's third column is the image of Godot local +Z).
 fn ac_to_godot_basis(m: &Mat44f) -> Basis {
     let axis = |i: usize| Vector3::new(m.m[i][0], m.m[i][1], -m.m[i][2]);
-    Basis::from_cols(axis(0), axis(1), axis(2))
+    Basis::from_cols(axis(0), axis(1), -axis(2))
 }
 
 fn godot_to_ac_pos(p: Vector3) -> Vec3f {
     Vec3f::new(p.x, p.y, -p.z)
 }
 
+/// The road under the wheels for the flat box track: a plane at y = 0 with an elliptical
+/// asphalt ring (same ellipse as `scripts/track_builder.gd`). Off the ring the surface is
+/// grass: less grip and some drag, as AC's `surfaces.ini` surfaces do. Like AC's ray cast,
+/// it is AC's own `RayTrackCollisionProvider` the tyres ask every step.
+#[derive(Clone, Copy)]
+struct OvalGround {
+    radius_x: f32,
+    radius_z: f32,
+    half_width: f32,
+}
+
+impl OvalGround {
+    /// Signed distance (m) from the ring's centre line: 0 on the ellipse, negative inside.
+    fn ring_offset(&self, x: f32, z: f32) -> f32 {
+        let (a, b) = (self.radius_x.max(1e-3), self.radius_z.max(1e-3));
+        if (a - b).abs() < 1e-3 {
+            return (x * x + z * z).sqrt() - a;
+        }
+        let f = (x / a) * (x / a) + (z / b) * (z / b) - 1.0;
+        let grad = 2.0 * ((x / (a * a)).powi(2) + (z / (b * b)).powi(2)).sqrt();
+        if grad > 1e-6 { f / grad } else { -b.min(a) }
+    }
+
+    fn on_track(&self, x: f32, z: f32) -> bool {
+        self.ring_offset(x, z).abs() <= self.half_width
+    }
+}
+
+impl RayTrackCollisionProvider for OvalGround {
+    fn ray_cast(&self, org: &Vec3f, _dir: &Vec3f, _length: f32) -> Option<RayCastResult> {
+        // Straight down from `org`, 3 m long, as the test rig's flat ground.
+        if org.y < 0.0 || org.y > 3.0 {
+            return None;
+        }
+        let mut surface = SurfaceDef::default();
+        if !self.on_track(org.x, org.z) {
+            // Assetto Corsa's shipped [GRASS] surface (system/data/surfaces.ini):
+            // FRICTION=0.6, DIRT_ADDITIVE=1, IS_VALID_TRACK=0, SIN_HEIGHT=0.03,
+            // SIN_LENGTH=0.5, VIBRATION_GAIN=0.2, VIBRATION_LENGTH=0.6.
+            surface.grip_mod = 0.6;
+            surface.dirt_additive_k = 1.0;
+            surface.is_valid_track = false;
+            surface.sin_height = 0.03;
+            surface.sin_length = 0.5;
+            surface.vibration_gain = 0.2;
+            surface.vibration_length = 0.6;
+        }
+        Some(RayCastResult {
+            surface_def: surface,
+            pos: Vec3f::new(org.x, 0.0, org.z),
+            normal: Vec3f::new(0.0, 1.0, 0.0),
+        })
+    }
+}
+
 /// One rustyAC car plus the fixed-step accumulator and the interpolation poses.
 struct Sim {
     car: VanillaCar<ScriptedDevice>,
+    /// Copy of the car's ground, to tell the HUD whether the car is on the asphalt.
+    ground: OvalGround,
     /// Steps run since the car was built.
     steps: u64,
     /// Physics clock (ms) when the car was built; step `n` is stamped `start_ms + n * 3`.
@@ -79,13 +138,14 @@ struct Sim {
 }
 
 impl Sim {
-    fn new(mut car: VanillaCar<ScriptedDevice>) -> Sim {
+    fn new(mut car: VanillaCar<ScriptedDevice>, ground: OvalGround) -> Sim {
         // Mobile has no clutch pedal or shifter: the game's own aids do it.
         car.car.autoclutch.use_auto_on_start = true;
         car.car.autoclutch.use_auto_on_change = true;
         car.car.auto_shifter.is_active = true;
         Sim {
             car,
+            ground,
             steps: 0,
             start_ms: 0.0,
             accumulator: 0.0,
@@ -143,7 +203,10 @@ impl Sim {
             let c = &mut self.car.device.controls;
             c.gas = gas.clamp(0.0, 1.0);
             c.brake = brake.clamp(0.0, 1.0);
-            c.steer = steer.clamp(-1.0, 1.0);
+            // AC's device `steer` is +1 to the left of the car in Godot's frame (checked on
+            // the flat ground: +1 turns the car toward +X when it faces +Z); the bridge's
+            // API is +1 = right, like the touch buttons.
+            c.steer = -steer.clamp(-1.0, 1.0);
             c.hand_brake = handbrake.clamp(0.0, 1.0);
             c.gear_up = gear_up;
             c.gear_dn = false;
@@ -218,17 +281,20 @@ struct RustyACCar {
 #[godot_api]
 impl RustyACCar {
     /// Loads an Assetto Corsa car data folder and puts the car at the origin facing -Z.
+    /// `radius_x`, `radius_z`, `half_width`: the asphalt ring of the flat ground (m), same
+    /// ellipse as `scripts/track_builder.gd`; off the ring the surface is grass.
     /// Returns an empty string on success, the error message otherwise.
     #[func]
-    fn load_car(&mut self, data_path: GString) -> GString {
+    fn load_car(&mut self, data_path: GString, radius_x: f32, radius_z: f32, half_width: f32) -> GString {
         let path = data_path.to_string();
         let env = ChassisEnvironment::default();
         let device = ScriptedDevice::default();
-        let car = match VanillaCar::new(Path::new(&path), env, Box::new(Ground::Flat), RAND_SEED, 0.0, device) {
+        let ground = OvalGround { radius_x, radius_z, half_width };
+        let car = match VanillaCar::new(Path::new(&path), env, Box::new(ground), RAND_SEED, 0.0, device) {
             Ok(car) => car,
             Err(e) => return GString::from(format!("rustyAC: {e}").as_str()),
         };
-        let mut sim = Sim::new(car);
+        let mut sim = Sim::new(car, ground);
         sim.place(Vector3::ZERO, 0.0);
         sim.run_spawn();
         self.sim = Some(sim);
@@ -296,6 +362,8 @@ impl RustyACCar {
         d.set("velocity", ac_to_godot_pos(chassis.core.get_velocity(chassis.body)));
         d.set("steer", sim.steer as f64);
         d.set("has_telemetry", page.is_some());
+        let ac = godot_to_ac_pos(sim.curr_pos);
+        d.set("on_track", sim.ground.on_track(ac.x, ac.z));
         d
     }
 

@@ -16,6 +16,11 @@ const STEP_S := 0.003
 @export var car_model: String = "ks_toyota_gt86"
 @export var spawn_position: Vector3 = Vector3(55.0, 0.0, 0.0)
 @export var spawn_yaw: float = PI
+## Asphalt ring of the flat ground: keep in sync with scripts/track_builder.gd
+## (ellipse radii and half of track_width). Off the ring the surface is grass.
+@export var track_radius_x: float = 55.0
+@export var track_radius_z: float = 35.0
+@export var track_half_width: float = 5.0
 
 var _physics
 var _loaded: bool = false
@@ -43,7 +48,7 @@ func _ready() -> void:
 	_loaded = _load_car()
 
 func _load_car() -> bool:
-	var err := str(_physics.load_car(_data_path))
+	var err := str(_physics.load_car(_data_path, track_radius_x, track_radius_z, track_half_width))
 	if err != "":
 		_load_error = err
 		push_error("rustyAC 加载失败：" + err)
@@ -101,8 +106,10 @@ func get_hud_text() -> String:
 	var s: Dictionary = _physics.get_state()
 	var gear_raw := int(s.get("gear", 1))
 	var gear_txt := "R" if gear_raw == 0 else ("N" if gear_raw == 1 else str(gear_raw - 1))
-	return "物理: rustyAC Vanilla (AC 1:1) · 333.33 Hz · 本帧 %d 步 · 累计 %d 步\n车辆 %s · 档位 %s · %d rpm" % [
+	var on_track: bool = bool(s.get("on_track", true))
+	return "物理: rustyAC Vanilla (AC 1:1) · 333.33 Hz · 本帧 %d 步 · 累计 %d 步\n车辆 %s · 档位 %s · %d rpm%s" % [
 		_steps_last_tick, _steps_total, _model, gear_txt, int(s.get("rpm", 0.0)),
+		"" if on_track else " · 草地(低抓地)",
 	]
 
 func _requested_model() -> String:
