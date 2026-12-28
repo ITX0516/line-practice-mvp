@@ -3,6 +3,7 @@ extends Node3D
 ## Physics stays in the RustyACCar extension (see scripts/car_controller.gd).
 
 const ControlsPanel := preload("res://scripts/controls_panel.gd")
+const EngineAudio := preload("res://scripts/engine_audio.gd")
 ## First-person eye in the car's local frame (Godot: -Z forward, +X right): a hood camera
 ## just above the bonnet at the windshield base, looking over the front of the car.
 @export var eye: Vector3 = Vector3(0.0, 1.00, -0.80)
@@ -17,6 +18,7 @@ const ControlsPanel := preload("res://scripts/controls_panel.gd")
 
 var _keys_btn: Button
 var _panel
+var _audio
 var _first_person: bool = false
 var _car_model_visual: bool = false
 
@@ -29,6 +31,10 @@ func _ready() -> void:
 	_setup_controls_ui()
 	_setup_track()
 	_setup_car_visual()
+	# Procedural engine sound (AC's FMOD banks are not shipped).
+	_audio = EngineAudio.new()
+	_audio.cylinders = 6
+	add_child(_audio)
 
 ## "键位设置" button (top right) and the rebinding panel it toggles.
 func _setup_controls_ui() -> void:
@@ -52,8 +58,8 @@ func _setup_controls_ui() -> void:
 	_panel.anchor_bottom = 0.5
 	_panel.offset_left = -370.0
 	_panel.offset_right = 370.0
-	_panel.offset_top = -300.0
-	_panel.offset_bottom = 300.0
+	_panel.offset_top = -345.0
+	_panel.offset_bottom = 345.0
 	root.add_child(_panel)
 	_panel.setup(car.controls)
 
@@ -146,3 +152,7 @@ func _process(delta: float) -> void:
 		var hint: String = car.get_hint_text()
 		if hint_label.text != hint:
 			hint_label.text = hint
+	if _audio and car and car.has_method("get_state"):
+		var st: Dictionary = car.get_state()
+		if not st.is_empty():
+			_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)))

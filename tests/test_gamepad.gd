@@ -61,13 +61,20 @@ func _initialize() -> void:
 	ok = ok and is_equal_approx(C.shape(0.5, 0.0, 1.0), 0.5) and is_equal_approx(C.shape(0.5, 0.0, 2.0), 0.25)
 
 	# Poll with a fake pad: linear triggers, linear stick, buttons, reset edge.
+	# (steer speed 100 %, filter 0 so the stick response is direct in this check)
+	c.steer_speed = 1.0
+	c.steer_filter = 0.0
 	var fp := FakePad.new()
 	fp.a[JOY_AXIS_LEFT_X] = 1.0
 	fp.a[JOY_AXIS_TRIGGER_RIGHT] = 0.5
 	fp.a[JOY_AXIS_TRIGGER_LEFT] = 0.25
 	fp.b[JOY_BUTTON_A] = true
 	fp.b[JOY_BUTTON_B] = true
-	var p: Dictionary = c.poll(fp)
+	# Steer speed 100 % (21 units/s = 0.35 per 1/60 s tick), filter 0: after 4 ticks full stick
+	# has reached full steering.
+	var p: Dictionary = {}
+	for i in 4:
+		p = c.poll(fp)
 	ok = ok and is_equal_approx(float(p["steer"]), 1.0) and bool(p["analog"])
 	ok = ok and is_equal_approx(float(p["throttle"]), 0.5) and is_equal_approx(float(p["brake"]), 0.25)
 	ok = ok and is_equal_approx(float(p["handbrake"]), 1.0) and bool(p["gear_up"]) and not bool(p["gear_dn"])

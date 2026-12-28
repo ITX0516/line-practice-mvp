@@ -86,6 +86,9 @@ func _apply_controls() -> void:
 		_physics.set_auto_gearbox(controls.auto_gearbox)
 	if _physics != null and _physics.has_method("set_steer_assist"):
 		_physics.set_steer_assist(controls.pad_assist)
+	if _physics != null and _physics.has_method("set_steer_sensitivity"):
+		# AC's 转向灵敏度 31 % -> k = 0.031: full stick at speed v gives 1/(1 + v*k) of lock.
+		_physics.set_steer_sensitivity(controls.steer_sensitivity * 0.10)
 
 func _load_track() -> void:
 	var folder := _resolve_track_folder()
@@ -130,7 +133,7 @@ func _load_car() -> bool:
 	return true
 
 func _physics_process(delta: float) -> void:
-	var c: Dictionary = controls.poll(_pad)
+	var c: Dictionary = controls.poll(_pad, delta)
 	_camera_edge = bool(c.get("camera", false))
 	var steer: float = float(c.get("steer", 0.0))
 	var throttle: float = float(c.get("throttle", 0.0))
@@ -156,6 +159,30 @@ func _physics_process(delta: float) -> void:
 		_physics.set_controls(steer, throttle, brake)
 	_steps_last_tick = int(_physics.advance(delta))
 	_steps_total += _steps_last_tick
+	_update_vibration()
+
+## Pad rumble (AC's 振动效果): tyre slip past the grip peak and running off the track.
+func _update_vibration() -> void:
+	if _pad == null or not _pad.has_pad():
+		return
+	var strength: float = controls.vibration
+	if strength <= 0.01:
+		Input.stop_joy_vibration(_pad.device)
+		return
+	var s: Dictionary = _physics.get_state()
+	var rumble := clampf((float(s.get("slip", 0.0)) - 1.05) * 0.8, 0.0, 1.0)
+	if not bool(s.get("on_track", true)):
+		rumble = maxf(rumble, 0.35)
+	if rumble > 0.02:
+		Input.start_joy_vibration(_pad.device, 0.0, rumble * strength, 0.08)
+	else:
+		Input.stop_joy_vibration(_pad.device)
+
+## Raw telemetry for the engine sound and other readouts.
+func get_state() -> Dictionary:
+	if not _loaded:
+		return {}
+	return _physics.get_state()
 
 ## Called by main.gd at the start of its _process, BEFORE the camera reads the car's
 ## transform: pose interpolated between the last two 3 ms physics steps. (Updating the

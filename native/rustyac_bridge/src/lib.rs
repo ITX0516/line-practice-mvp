@@ -58,22 +58,23 @@ const RAND_SEED: u32 = 0x5EED;
 const STEER_SPEED: f32 = 3.5;
 const STEER_RETURN_SPEED: f32 = 7.0;
 
-/// AC world (left-handed, +X right, +Y up, +Z forward) -> Godot world
-/// (right-handed, -Z forward): flip Z.
+/// AC axes (checked on AC's own kn5: `WHEEL_LF` sits at +X, front wheels at +Z):
+/// +X = the car's LEFT, +Y up, +Z forward. Godot: +X right, +Y up, -Z forward.
+/// So both X and Z flip: a 180-degree turn about Y (a proper rotation, no mirror).
 fn ac_to_godot_pos(p: Vec3f) -> Vector3 {
-    Vector3::new(p.x, p.y, -p.z)
+    Vector3::new(-p.x, p.y, -p.z)
 }
 
 /// AC body matrix (row 0..2 = the body's x/y/z axes in world space) -> Godot basis.
-/// World: flip Z. Local: AC's forward is +Z, Godot's forward is -Z, so the local Z
-/// axis is flipped too (the basis's third column is the image of Godot local +Z).
+/// World and local axes both flip X and Z (AC's left is Godot's -X, AC's forward is
+/// Godot's -Z), so column j = G(M * G_local e_j) with G(x, y, z) = (-x, y, -z).
 fn ac_to_godot_basis(m: &Mat44f) -> Basis {
-    let axis = |i: usize| Vector3::new(m.m[i][0], m.m[i][1], -m.m[i][2]);
-    Basis::from_cols(axis(0), axis(1), -axis(2))
+    let g = |i: usize| Vector3::new(-m.m[i][0], m.m[i][1], -m.m[i][2]);
+    Basis::from_cols(-g(0), g(1), -g(2))
 }
 
 fn godot_to_ac_pos(p: Vector3) -> Vec3f {
-    Vec3f::new(p.x, p.y, -p.z)
+    Vec3f::new(-p.x, p.y, -p.z)
 }
 
 /// `<root>/content/cars/<model>/data` -> `<root>` (for the car's `collider.kn5`).
@@ -168,6 +169,8 @@ struct Sim {
     analog_mode: bool,
     /// Gamepad steering assist: speed-sensitive lock, understeer limit, auto countersteer.
     assist: bool,
+    /// Speed-sensitivity of the lock: factor = 1 / (1 + v * k). 0 = no speed sensitivity.
+    steer_sens_k: f32,
 }
 
 impl Sim {
@@ -196,6 +199,7 @@ impl Sim {
             steer_raw: 0.0,
             analog_mode: false,
             assist: true,
+            steer_sens_k: 0.031,
         }
     }
 
@@ -210,7 +214,7 @@ impl Sim {
         let chassis = &self.car.car;
         let raw = self.steer_raw.clamp(-1.0, 1.0);
         let v = chassis.speed.max(0.0);
-        let speed_factor = (1.0 / (1.0 + v * 0.030)).clamp(0.28, 1.0);
+        let speed_factor = (1.0 / (1.0 + v * self.steer_sens_k)).clamp(0.28, 1.0);
         let mut s = raw * speed_factor;
         let front_slip = chassis.tyres[0].status.slip_angle_rad.abs().max(chassis.tyres[1].status.slip_angle_rad.abs());
         let front_nd = chassis.tyres[0].status.nd_slip.abs().max(chassis.tyres[1].status.nd_slip.abs());
@@ -248,8 +252,8 @@ impl Sim {
         let (sin, cos) = yaw.sin_cos();
         // Godot forward (-Z) turned by yaw about +Y.
         let forward_g = Vector3::new(-sin, 0.0, -cos);
-        // Back to AC axes (flip Z); `force_rotation` wants the direction of the tail.
-        let forward_ac = Vec3f::new(forward_g.x, 0.0, -forward_g.z);
+        // Back to AC axes (G: flip X and Z); `force_rotation` wants the tail direction.
+        let forward_ac = Vec3f::new(-forward_g.x, 0.0, -forward_g.z);
         let tail = Vec3f::new(-forward_ac.x, 0.0, -forward_ac.z);
         self.car.car.force_rotation(&tail);
         self.car.car.force_position(&godot_to_ac_pos(godot_pos));
@@ -270,10 +274,9 @@ impl Sim {
             let c = &mut self.car.device.controls;
             c.gas = gas.clamp(0.0, 1.0);
             c.brake = brake.clamp(0.0, 1.0);
-            // AC's device `steer` is +1 to the left of the car in Godot's frame (checked on
-            // the flat ground: +1 turns the car toward +X when it faces +Z); the bridge's
-            // API is +1 = right, like the touch buttons.
-            c.steer = -steer.clamp(-1.0, 1.0);
+            // AC's `steer` is +1 = the car's right (as its doc says); the bridge's API is
+            // +1 = right too, so the sign passes through unchanged.
+            c.steer = steer.clamp(-1.0, 1.0);
             c.hand_brake = handbrake.clamp(0.0, 1.0);
             c.gear_up = gear_up;
             c.gear_dn = gear_dn;
@@ -468,7 +471,7 @@ impl RustyACCar {
             }
             let base = group.verts.len() as i32;
             for v in &mesh.vertices {
-                group.verts.push(Vector3::new(v[0], v[1], -v[2]));
+                group.verts.push(Vector3::new(-v[0], v[1], -v[2]));
             }
             // Smooth vertex normals from the face normals; the Z flip mirrors normals too.
             let mut normals = vec![[0.0f32; 3]; vcount];
@@ -493,16 +496,16 @@ impl RustyACCar {
                     normals[k][1] += n[1];
                     normals[k][2] += n[2];
                 }
-                // Reflecting Z flips the winding: emit a, c, b.
+                // A proper rotation keeps the winding.
                 group.indices.push(base + a as i32);
-                group.indices.push(base + c as i32);
                 group.indices.push(base + b as i32);
+                group.indices.push(base + c as i32);
                 group.tris += 1;
             }
             for n in &normals {
                 let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
                 let (x, y, z) = if len > 1e-9 { (n[0] / len, n[1] / len, n[2] / len) } else { (0.0, 1.0, 0.0) };
-                group.normals.push(Vector3::new(x, y, -z));
+                group.normals.push(Vector3::new(-x, y, -z));
             }
         }
         let mut total_tris = 0i64;
@@ -567,10 +570,21 @@ impl RustyACCar {
             }
         }
         let mut stats = kn5_import::ImportStats::default();
+        let physics_meshes = self.track.as_ref().map_or(0, |t| t.world.meshes.len());
         for file in &files {
             let path = folder.join(file);
+            // The track's physics/barriers mesh set (same meshes as `Track::world`, one
+            // atlas material) is drawn by AC with its own surface shader; imported as a
+            // plain textured mesh its atlas covers the real road, so it is skipped.
+            if let Ok(probe) = rustyac_content::kn5::Kn5::open(&path) {
+                let mesh_nodes = probe.nodes.iter().filter(|n| n.mesh.is_some()).count();
+                if physics_meshes > 0 && mesh_nodes == physics_meshes && probe.materials.len() <= 1 {
+                    godot_print!("track visual (kn5): skip {file} (physics/barriers meshes, {mesh_nodes} nodes)");
+                    continue;
+                }
+            }
             let base = format!("Track_{}", file.trim_end_matches(".kn5"));
-            if let Err(e) = kn5_import::import_kn5(&mut parent, &path, &base, CullMode::DISABLED, &mut stats) {
+            if let Err(e) = kn5_import::import_kn5(&mut parent, &path, &base, CullMode::DISABLED, false, &mut stats) {
                 godot_warn!("kn5 {file}: {e}");
             }
         }
@@ -597,7 +611,7 @@ impl RustyACCar {
         candidates.sort();
         let Some(path) = candidates.first() else { return -1 };
         let mut stats = kn5_import::ImportStats::default();
-        if let Err(e) = kn5_import::import_kn5(&mut parent, path, "Car", CullMode::BACK, &mut stats) {
+        if let Err(e) = kn5_import::import_kn5(&mut parent, path, "Car", CullMode::BACK, true, &mut stats) {
             godot_warn!("car kn5: {e}");
             return -1;
         }
@@ -704,6 +718,15 @@ impl RustyACCar {
         }
     }
 
+    /// Speed-sensitivity `k` of the gamepad assist's steering lock: full stick at speed v
+    /// gives 1 / (1 + v * k) of full lock (0.031 = AC's 31 % sensitivity).
+    #[func]
+    fn set_steer_sensitivity(&mut self, k: f32) {
+        if let Some(sim) = self.sim.as_mut() {
+            sim.steer_sens_k = k.clamp(0.0, 0.2);
+        }
+    }
+
     /// Gamepad steering assist (speed-sensitive lock, understeer limit, auto countersteer).
     #[func]
     fn set_steer_assist(&mut self, enabled: bool) {
@@ -749,6 +772,11 @@ impl RustyACCar {
         d.set("steer", sim.steer as f64);
         d.set("steer_raw", sim.steer_raw as f64);
         d.set("assist", sim.assist && sim.analog_mode);
+        d.set("gas", sim.gas as f64);
+        d.set("brake", sim.brake as f64);
+        // Largest tyre slip over peak grip (1.0 = at the grip peak): for vibration / HUD.
+        let slip = chassis.tyres.iter().map(|t| t.status.nd_slip.abs()).fold(0.0f32, f32::max);
+        d.set("slip", slip as f64);
         d.set("has_telemetry", page.is_some());
         let on_track = match sim.ground {
             Some(oval) => {

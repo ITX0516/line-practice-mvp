@@ -21,7 +21,7 @@ use godot::classes::mesh::PrimitiveType;
 use godot::classes::{ArrayMesh, Image, ImageTexture, MeshInstance3D, Node, StandardMaterial3D};
 use godot::obj::NewGd;
 use godot::prelude::*;
-use rustyac_content::kn5::{Kn5, Matrix};
+use rustyac_content::kn5::{Kn5, Kn5Reader, Material, Matrix};
 
 /// Running totals of one or more imported kn5 files.
 #[derive(Default, Clone, Copy)]
@@ -118,7 +118,7 @@ fn make_texture(bytes: &[u8]) -> Option<Gd<ImageTexture>> {
 }
 
 /// Imports one kn5 file as `MeshInstance3D`s under `parent` (one per used material).
-pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str, opaque_cull: CullMode, stats: &mut ImportStats) -> Result<(), String> {
+pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str, opaque_cull: CullMode, glossy: bool, stats: &mut ImportStats) -> Result<(), String> {
     let kn5 = Kn5::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut reader = kn5.reader().map_err(|e| format!("{}: {e}", path.display()))?;
 
@@ -152,14 +152,26 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         // its physics-derived meshes do not all share one winding). Alpha-blended /
         // alpha-tested cards are always two-sided.
         mat.set_cull_mode(if m.alpha_blend_mode == 0 && !m.alpha_tested { opaque_cull } else { CullMode::DISABLED });
-        mat.set_roughness(0.9);
-        mat.set_specular(0.2);
-        mat.set_metallic(0.0);
+        // Car paint / glass is glossier than track surfaces.
+        mat.set_roughness(if glossy { 0.42 } else { 0.9 });
+        mat.set_specular(if glossy { 0.5 } else { 0.15 });
+        mat.set_metallic(if glossy { 0.15 } else { 0.0 });
         let mut has_texture = false;
-        if let Some(diffuse) = m.diffuse() {
-            if let Some(tex) = textures.get(&diffuse.to_string()) {
-                mat.set_texture(TextureParam::ALBEDO, tex);
+        // `ksMultilayer`: txDiffuse is only the base layer; txMask's R/G/B/A channels blend
+        // txDetailR/G/B/A over it (AC's multi-layer track shader: e.g. Spa's huge ground
+        // plane is tarmac/soil picked by its mask). Composite the layers on the CPU once.
+        if m.shader == "ksMultilayer" {
+            if let Some(tex) = build_multilayer(&kn5, &mut reader, m) {
+                mat.set_texture(TextureParam::ALBEDO, &tex);
                 has_texture = true;
+            }
+        }
+        if !has_texture {
+            if let Some(diffuse) = m.diffuse() {
+                if let Some(tex) = textures.get(&diffuse.to_string()) {
+                    mat.set_texture(TextureParam::ALBEDO, tex);
+                    has_texture = true;
+                }
             }
         }
         if !has_texture {
@@ -179,7 +191,10 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
 
     // AC's grass billboards (shader `ksGrass`) take their colour from the shader, the
     // texture is only a mask; rendered as albedo they would be opaque pale sheets.
-    let skip_material: Vec<bool> = kn5.materials.iter().map(|m| m.shader == "ksGrass").collect();
+    // `top-ext` is CSP's far-terrain overlay plane (a single sheet ~9 km across laid over the
+    // whole map); its masked multi-layer look does not survive a plain import and it would
+    // hide the real track, so it is left out.
+    let skip_material: Vec<bool> = kn5.materials.iter().map(|m| m.shader == "ksGrass" || m.name == "top-ext").collect();
 
     // Geometry: group every mesh node by material id, baking the node world matrix.
     struct Group {
@@ -222,10 +237,11 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
             } else {
                 n = [0.0, 1.0, 0.0];
             }
-            // AC -> Godot: flip Z (position and normal).
-            group.verts.push(Vector3::new(p[0], p[1], -p[2]));
-            group.normals.push(Vector3::new(n[0], n[1], -n[2]));
-            group.uvs.push(Vector2::new(1.0 - v.uv[0], v.uv[1]));
+            // AC (+X left, +Z forward) -> Godot (+X right, -Z forward): flip X and Z.
+            // A proper rotation: winding and UVs stay as authored (no mirror, no U flip).
+            group.verts.push(Vector3::new(-p[0], p[1], -p[2]));
+            group.normals.push(Vector3::new(-n[0], n[1], -n[2]));
+            group.uvs.push(Vector2::new(v.uv[0], v.uv[1]));
         }
         let mut t = 0usize;
         while t + 2 < indices.len() {
@@ -234,10 +250,9 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
             if a >= vcount || b >= vcount || c >= vcount {
                 continue;
             }
-            // Reflecting Z flips the winding: emit a, c, b.
             group.indices.push(base + a as i32);
-            group.indices.push(base + c as i32);
             group.indices.push(base + b as i32);
+            group.indices.push(base + c as i32);
             group.tris += 1;
         }
         stats.meshes += 1;
@@ -266,4 +281,193 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         stats.materials += 1;
     }
     Ok(())
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// DDS decoding + ksMultilayer compositing (CPU, once per material)
+
+fn rgb565(c: u16) -> [u8; 3] {
+    let r = ((c >> 11) & 0x1f) as u32;
+    let g = ((c >> 5) & 0x3f) as u32;
+    let b = (c & 0x1f) as u32;
+    [((r << 3) | (r >> 2)) as u8, ((g << 2) | (g >> 4)) as u8, ((b << 3) | (b >> 2)) as u8]
+}
+
+/// DDS (DXT1 / DXT3 / DXT5 / uncompressed 32 bpp BGRA) -> RGBA8, first mip only.
+fn decode_dds_rgba(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    if bytes.len() < 128 || &bytes[0..4] != b"DDS " {
+        return None;
+    }
+    let h = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+    let w = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        return None;
+    }
+    let pf_flags = u32::from_le_bytes(bytes[80..84].try_into().ok()?);
+    let fourcc = &bytes[84..88];
+    let data = &bytes[128..];
+    let mut out = vec![0u8; w * h * 4];
+    if fourcc == b"DXT1" || fourcc == b"DXT3" || fourcc == b"DXT5" {
+        let block = if fourcc == b"DXT1" { 8 } else { 16 };
+        let bw = w.div_ceil(4);
+        let bh = h.div_ceil(4);
+        if data.len() < bw * bh * block {
+            return None;
+        }
+        for by in 0..bh {
+            for bx in 0..bw {
+                let b = &data[(by * bw + bx) * block..];
+                let (alpha, cbytes): ([u8; 16], &[u8]) = if fourcc == b"DXT1" {
+                    ([255u8; 16], &b[0..8])
+                } else if fourcc == b"DXT3" {
+                    let mut a = [0u8; 16];
+                    for (i, slot) in a.iter_mut().enumerate() {
+                        let nib = b[i / 2];
+                        let v = if i % 2 == 0 { nib & 0x0f } else { nib >> 4 };
+                        *slot = v * 17;
+                    }
+                    (a, &b[8..16])
+                } else {
+                    let a0 = b[0] as i32;
+                    let a1 = b[1] as i32;
+                    let mut tab = [0i32; 8];
+                    tab[0] = a0;
+                    tab[1] = a1;
+                    if a0 > a1 {
+                        for i in 1..7i32 {
+                            tab[i as usize + 1] = ((7 - i) * a0 + i * a1) / 7;
+                        }
+                    } else {
+                        for i in 1..5i32 {
+                            tab[i as usize + 1] = ((5 - i) * a0 + i * a1) / 5;
+                        }
+                        tab[6] = 0;
+                        tab[7] = 255;
+                    }
+                    let mut bits = 0u64;
+                    for i in 0..6 {
+                        bits |= (b[2 + i] as u64) << (8 * i);
+                    }
+                    let mut a = [0u8; 16];
+                    for (i, slot) in a.iter_mut().enumerate() {
+                        *slot = tab[((bits >> (3 * i)) & 7) as usize] as u8;
+                    }
+                    (a, &b[8..16])
+                };
+                let c0 = u16::from_le_bytes([cbytes[0], cbytes[1]]);
+                let c1 = u16::from_le_bytes([cbytes[2], cbytes[3]]);
+                let p0 = rgb565(c0);
+                let p1 = rgb565(c1);
+                let transparent_mode = fourcc == b"DXT1" && c0 <= c1;
+                let mut pal = [[0u8; 4]; 4];
+                pal[0] = [p0[0], p0[1], p0[2], 255];
+                pal[1] = [p1[0], p1[1], p1[2], 255];
+                if !transparent_mode {
+                    for k in 0..3 {
+                        pal[2][k] = ((2 * p0[k] as u16 + p1[k] as u16) / 3) as u8;
+                        pal[3][k] = ((p0[k] as u16 + 2 * p1[k] as u16) / 3) as u8;
+                    }
+                    pal[2][3] = 255;
+                    pal[3][3] = 255;
+                } else {
+                    for k in 0..3 {
+                        pal[2][k] = ((p0[k] as u16 + p1[k] as u16) / 2) as u8;
+                    }
+                    pal[2][3] = 255;
+                    pal[3] = [0, 0, 0, 0];
+                }
+                let mut idx_bits = 0u32;
+                for i in 0..4 {
+                    idx_bits |= (cbytes[4 + i] as u32) << (8 * i);
+                }
+                for py in 0..4 {
+                    for px in 0..4 {
+                        let tx = bx * 4 + px;
+                        let ty = by * 4 + py;
+                        if tx >= w || ty >= h {
+                            continue;
+                        }
+                        let k = py * 4 + px;
+                        let code = ((idx_bits >> (2 * k)) & 3) as usize;
+                        let p = pal[code];
+                        let o = (ty * w + tx) * 4;
+                        out[o] = p[0];
+                        out[o + 1] = p[1];
+                        out[o + 2] = p[2];
+                        out[o + 3] = if fourcc == b"DXT1" { p[3] } else { alpha[k] };
+                    }
+                }
+            }
+        }
+        return Some((w, h, out));
+    }
+    if (pf_flags & 0x40) != 0 && data.len() >= w * h * 4 {
+        for i in 0..w * h {
+            out[i * 4] = data[i * 4 + 2];
+            out[i * 4 + 1] = data[i * 4 + 1];
+            out[i * 4 + 2] = data[i * 4];
+            out[i * 4 + 3] = data[i * 4 + 3];
+        }
+        return Some((w, h, out));
+    }
+    None
+}
+
+fn rgba_texture(w: usize, h: usize, data: &[u8]) -> Option<Gd<ImageTexture>> {
+    let img = Image::create_from_data(w as i32, h as i32, false, ImageFormat::RGBA8, &PackedByteArray::from(data))?;
+    ImageTexture::create_from_image(&img)
+}
+
+fn slot_bytes(kn5: &Kn5, reader: &mut Kn5Reader, m: &Material, slot: &str) -> Option<Vec<u8>> {
+    let t = m.textures.iter().find(|t| t.name == slot)?;
+    let entry = kn5.texture(t.texture.as_bytes())?;
+    reader.texture(entry).ok()
+}
+
+/// AC's `ksMultilayer`: base = txDiffuse, layers txDetailR/G/B/A blended over the base by
+/// the txMask channels (multiplied by the multR/G/B/A properties).
+fn build_multilayer(kn5: &Kn5, reader: &mut Kn5Reader, m: &Material) -> Option<Gd<ImageTexture>> {
+    let (w, h, base) = decode_dds_rgba(&slot_bytes(kn5, reader, m, "txDiffuse")?)?;
+    let mult = |name: &str| m.property(name).map(|p| p.value).unwrap_or(1.0);
+    let mask = slot_bytes(kn5, reader, m, "txMask").and_then(|b| decode_dds_rgba(&b));
+    let Some((mw, mh, mdata)) = mask else {
+        return rgba_texture(w, h, &base);
+    };
+    let dr = slot_bytes(kn5, reader, m, "txDetailR").and_then(|b| decode_dds_rgba(&b));
+    let dg = slot_bytes(kn5, reader, m, "txDetailG").and_then(|b| decode_dds_rgba(&b));
+    let db = slot_bytes(kn5, reader, m, "txDetailB").and_then(|b| decode_dds_rgba(&b));
+    let da = slot_bytes(kn5, reader, m, "txDetailA").and_then(|b| decode_dds_rgba(&b));
+    let (m_r, m_g, m_b, m_a) = (mult("multR"), mult("multG"), mult("multB"), mult("multA"));
+    let sample = |d: &Option<(usize, usize, Vec<u8>)>, x: usize, y: usize| -> [f32; 3] {
+        match d {
+            Some((dw, dh, dd)) => {
+                let di = ((y % dh) * dw + (x % dw)) * 4;
+                [dd[di] as f32 / 255.0, dd[di + 1] as f32 / 255.0, dd[di + 2] as f32 / 255.0]
+            }
+            None => [0.0; 3],
+        }
+    };
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let mi = ((y % mh) * mw + (x % mw)) * 4;
+            let mr = (mdata[mi] as f32 / 255.0) * m_r;
+            let mg = (mdata[mi + 1] as f32 / 255.0) * m_g;
+            let mb = (mdata[mi + 2] as f32 / 255.0) * m_b;
+            let ma = (mdata[mi + 3] as f32 / 255.0) * m_a;
+            let k = (1.0 - (mr + mg + mb + ma).min(1.0)).max(0.0);
+            let lr = sample(&dr, x, y);
+            let lg = sample(&dg, x, y);
+            let lb = sample(&db, x, y);
+            let la = sample(&da, x, y);
+            for c in 0..3 {
+                let v = base[i + c] as f32 / 255.0 * k + lr[c] * mr + lg[c] * mg + lb[c] * mb + la[c] * ma;
+                out[i + c] = (v.clamp(0.0, 1.0) * 255.0) as u8;
+            }
+            out[i + 3] = 255;
+        }
+    }
+    rgba_texture(w, h, &out)
 }

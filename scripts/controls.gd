@@ -36,13 +36,21 @@ const BUTTON_NAMES := {
 var keys := {}
 var buttons := {}
 var axes := {}
-var steer_deadzone := 0.05
-var steer_gamma := 1.0
+## Gamepad steering settings, AC's "转向和震动反馈设置" page: defaults are AC's own
+## (sensitivity 31 %, speed 25 %, gamma 140 %, filter 35 %, deadzone 12 %, vibration 80 %).
+var steer_deadzone := 0.12
+var steer_gamma := 1.4
+var steer_sensitivity := 0.31
+var steer_speed := 0.25
+var steer_filter := 0.35
+var vibration := 0.8
 var auto_gearbox := true
 ## Gamepad steering assist: speed-sensitive lock, understeer limit, auto countersteer.
 var pad_assist := true
 var _prev_reset := false
 var _prev_camera := false
+var _steer_ramped := 0.0
+var _steer_filtered := 0.0
 
 func _init() -> void:
 	set_defaults()
@@ -59,8 +67,12 @@ func set_defaults() -> void:
 		"camera": JOY_BUTTON_Y,
 	}
 	axes = {"steer": JOY_AXIS_LEFT_X, "throttle": JOY_AXIS_TRIGGER_RIGHT, "brake": JOY_AXIS_TRIGGER_LEFT}
-	steer_deadzone = 0.05
-	steer_gamma = 1.0
+	steer_deadzone = 0.12
+	steer_gamma = 1.4
+	steer_sensitivity = 0.31
+	steer_speed = 0.25
+	steer_filter = 0.35
+	vibration = 0.8
 	auto_gearbox = true
 	pad_assist = true
 
@@ -75,6 +87,10 @@ func load_file() -> void:
 		axes[k] = int(cfg.get_value("pad_axes", k, axes[k]))
 	steer_deadzone = clampf(float(cfg.get_value("pad_axes", "steer_deadzone", steer_deadzone)), 0.0, 0.5)
 	steer_gamma = clampf(float(cfg.get_value("pad_axes", "steer_gamma", steer_gamma)), 0.3, 4.0)
+	steer_sensitivity = clampf(float(cfg.get_value("pad_axes", "steer_sensitivity", steer_sensitivity)), 0.0, 1.0)
+	steer_speed = clampf(float(cfg.get_value("pad_axes", "steer_speed", steer_speed)), 0.0, 1.0)
+	steer_filter = clampf(float(cfg.get_value("pad_axes", "steer_filter", steer_filter)), 0.0, 1.0)
+	vibration = clampf(float(cfg.get_value("pad_axes", "vibration", vibration)), 0.0, 1.0)
 	auto_gearbox = bool(cfg.get_value("options", "auto_gearbox", auto_gearbox))
 	pad_assist = bool(cfg.get_value("options", "pad_assist", pad_assist))
 
@@ -87,6 +103,10 @@ func save_file() -> void:
 		cfg.set_value("pad_axes", k, axes[k])
 	cfg.set_value("pad_axes", "steer_deadzone", steer_deadzone)
 	cfg.set_value("pad_axes", "steer_gamma", steer_gamma)
+	cfg.set_value("pad_axes", "steer_sensitivity", steer_sensitivity)
+	cfg.set_value("pad_axes", "steer_speed", steer_speed)
+	cfg.set_value("pad_axes", "steer_filter", steer_filter)
+	cfg.set_value("pad_axes", "vibration", vibration)
 	cfg.set_value("options", "auto_gearbox", auto_gearbox)
 	cfg.set_value("options", "pad_assist", pad_assist)
 	cfg.save(PATH)
@@ -153,8 +173,10 @@ static func shape(x: float, deadzone: float, gamma: float) -> float:
 
 ## Current input from keyboard (digital) and pad (linear axes + buttons).
 ## Returns steer (-1..1, right +), throttle, brake, handbrake, gear_up, gear_dn,
-## reset (rising edge only), analog (true when the pad stick/d-pad steers).
-func poll(pad) -> Dictionary:
+## reset (rising edge only), camera (rising edge), analog (true when the pad steers).
+## Pad steering goes through AC's pad settings: deadzone + gamma (stick shaping), steer
+## speed (how fast the steering follows the stick) and steer filter (low-pass smoothing).
+func poll(pad, dt: float = 1.0 / 60.0) -> Dictionary:
 	var steer := 0.0
 	var throttle := 0.0
 	var brake := 0.0
@@ -211,12 +233,27 @@ func poll(pad) -> Dictionary:
 					reset = true
 				"camera":
 					camera = true
+	var out_steer := clampf(steer, -1.0, 1.0)
+	if analog:
+		# Steer speed: how fast the steering follows the stick (100 % = 21 units/s).
+		var rate := 1.0 + steer_speed * 20.0
+		_steer_ramped = move_toward(_steer_ramped, steer, rate * dt)
+		# Steer filter: exponential low-pass, 100 % = 150 ms time constant.
+		var tau := steer_filter * 0.15
+		if tau > 0.001:
+			_steer_filtered += (_steer_ramped - _steer_filtered) * (1.0 - exp(-dt / tau))
+		else:
+			_steer_filtered = _steer_ramped
+		out_steer = clampf(_steer_filtered, -1.0, 1.0)
+	else:
+		_steer_ramped = 0.0
+		_steer_filtered = 0.0
 	var reset_edge := reset and not _prev_reset
 	_prev_reset = reset
 	var camera_edge := camera and not _prev_camera
 	_prev_camera = camera
 	return {
-		"steer": clampf(steer, -1.0, 1.0), "throttle": clampf(throttle, 0.0, 1.0), "brake": clampf(brake, 0.0, 1.0),
+		"steer": out_steer, "throttle": clampf(throttle, 0.0, 1.0), "brake": clampf(brake, 0.0, 1.0),
 		"handbrake": handbrake, "gear_up": gear_up, "gear_dn": gear_dn, "reset": reset_edge, "analog": analog,
 		"camera": camera_edge,
 	}
