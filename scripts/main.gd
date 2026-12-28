@@ -4,14 +4,22 @@ extends Node3D
 @onready var camera: Camera3D = $Camera3D
 @onready var hud: CanvasLayer = $TouchControls
 @onready var physics_note: Label = $TouchControls/Root/PhysicsNote
+@onready var pick_btn: Button = $TouchControls/Root/PickDataBtn
 
 func _ready() -> void:
 	if hud.has_signal("controls_changed"):
 		hud.controls_changed.connect(_on_controls)
+	if pick_btn:
+		pick_btn.visible = false
+		pick_btn.pressed.connect(_on_pick_data)
 
 func _on_controls(steer: float, throttle: float, brake: float) -> void:
 	if car and car.has_method("set_controls"):
 		car.set_controls(steer, throttle, brake)
+
+func _on_pick_data() -> void:
+	if car and car.has_method("pick_car_data"):
+		car.pick_car_data()
 
 func _process(_delta: float) -> void:
 	if car and camera:
@@ -23,3 +31,5 @@ func _process(_delta: float) -> void:
 		hud.set_speed_kmh(car.get_speed_kmh())
 	if car and physics_note and car.has_method("get_hud_text"):
 		physics_note.text = car.get_hud_text()
+	if pick_btn and car and car.has_method("needs_car_data"):
+		pick_btn.visible = car.needs_car_data()

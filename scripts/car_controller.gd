@@ -32,6 +32,7 @@ var _throttle: float = 0.0
 var _brake: float = 0.0
 var _steps_last_tick: int = 0
 var _steps_total: int = 0
+var _file_dialog: FileDialog
 
 func _ready() -> void:
 	_physics = get_node_or_null("Physics")
@@ -42,7 +43,7 @@ func _ready() -> void:
 	_model = _requested_model()
 	_data_path = _resolve_car_data(_model)
 	if _data_path == "":
-		_load_error = "找不到 Assetto Corsa 车辆数据：%s（设置 RUSTYAC_CAR_DATA 指向 data 文件夹，或 AC_ROOT 指向 AC 安装目录）" % _model
+		_load_error = "找不到 Assetto Corsa 车辆数据：%s\n请把 AC 的 data.acd 拷到手机，点『选择 data.acd』；桌面上也可设置 RUSTYAC_CAR_DATA 或 AC_ROOT" % _model
 		push_warning(_load_error)
 		return
 	_loaded = _load_car()
@@ -94,6 +95,56 @@ func reset_car() -> void:
 func is_loaded() -> bool:
 	return _loaded
 
+## True while the car has no AC data yet (HUD shows the "pick data.acd" button).
+func needs_car_data() -> bool:
+	return not _loaded
+
+## Opens the system file picker to install the car's `data.acd` into user://car_data/<model>/.
+## On Android this is how the player supplies the Kunos data (it is never shipped in the APK);
+## on desktop it also works (same native dialog).
+func pick_car_data() -> void:
+	if _file_dialog != null:
+		return
+	_file_dialog = FileDialog.new()
+	_file_dialog.use_native_dialog = true
+	_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_file_dialog.title = "选择 Assetto Corsa 车辆的 data.acd"
+	_file_dialog.add_filter("*.acd", "Assetto Corsa data.acd")
+	_file_dialog.file_selected.connect(_on_data_file_selected)
+	_file_dialog.canceled.connect(_on_data_file_canceled)
+	add_child(_file_dialog)
+	_file_dialog.popup_centered(Vector2i(900, 600))
+
+func _on_data_file_canceled() -> void:
+	_close_file_dialog()
+
+func _on_data_file_selected(path: String) -> void:
+	var err := _install_data_file(path)
+	_close_file_dialog()
+	if err != "":
+		_load_error = err
+		push_error(err)
+		return
+	_data_path = ProjectSettings.globalize_path("user://car_data/%s/data" % _model)
+	_load_error = ""
+	_loaded = _load_car()
+
+func _close_file_dialog() -> void:
+	if _file_dialog != null:
+		_file_dialog.queue_free()
+		_file_dialog = null
+
+## Copies the picked data.acd into user://car_data/<model>/data.acd.
+func _install_data_file(src: String) -> String:
+	var dir := "user://car_data/%s" % _model
+	var mk := DirAccess.make_dir_recursive_absolute(dir)
+	if mk != OK and mk != ERR_ALREADY_EXISTS:
+		return "无法创建目录 %s (%d)" % [dir, mk]
+	if DirAccess.copy_absolute(src, dir.path_join("data.acd")) != OK:
+		return "复制 data.acd 失败：%s" % src
+	return ""
+
 func get_speed_kmh() -> float:
 	if not _loaded:
 		return 0.0
@@ -129,16 +180,25 @@ func _resolve_car_data(model: String) -> String:
 	var direct := OS.get_environment("RUSTYAC_CAR_DATA")
 	if direct != "":
 		return direct
-	# Optional local copy (git-ignored): res://car_data/<model>/data
+	# 1) Data the player installed into user://car_data/<model>/ (data.acd or data/car.ini):
+	#    on Android this is the only source; on desktop it overrides the AC install.
+	var user_dir := "user://car_data/%s" % model
+	if _has_car_data(user_dir):
+		return ProjectSettings.globalize_path(user_dir.path_join("data"))
+	# 2) Optional copy next to the project (git-ignored): res://car_data/<model>/data
 	var local := ProjectSettings.globalize_path("res://car_data/%s/data" % model)
 	if DirAccess.dir_exists_absolute(local):
 		return local
+	# 3) The user's Assetto Corsa install (desktop).
 	for root in _ac_roots():
 		var car_dir := String(root).path_join("content/cars").path_join(model)
 		var data_dir := car_dir.path_join("data")
 		if DirAccess.dir_exists_absolute(data_dir) or FileAccess.file_exists(car_dir.path_join("data.acd")):
 			return data_dir
 	return ""
+
+func _has_car_data(dir: String) -> bool:
+	return FileAccess.file_exists(dir.path_join("data.acd")) or FileAccess.file_exists(dir.path_join("data/car.ini"))
 
 ## Assetto Corsa install folders: AC_ROOT, then Steam libraries found in libraryfolders.vdf.
 func _ac_roots() -> PackedStringArray:

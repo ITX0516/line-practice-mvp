@@ -1,0 +1,102 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.8-stable"
+  NDK_VERSION: "27.2.12479018"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- Rust bridge for Android arm64 ------------------------------------------------
+      - name: Rust 1.97.0 + aarch64-linux-android
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal --target aarch64-linux-android
+          rustup default 1.97.0
+
+      - name: Android SDK + NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;${{ env.NDK_VERSION }} build-tools;35.0.0 platforms;android-35 platform-tools"
+
+      - name: Build rustyac_bridge (arm64)
+        run: |
+          NDK="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TC/aarch64-linux-android24-clang"
+          export CC_aarch64_linux_android="$TC/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$TC/llvm-ar"
+          cd native/rustyac_bridge
+          cargo build --release --target aarch64-linux-android
+          cp target/aarch64-linux-android/release/librustyac_bridge.so \
+             ../../addons/rustyac_physics/bin/rustyac_bridge.android.arm64.so
+          ls -la ../../addons/rustyac_physics/bin/
+
+      # ---- Godot 4.8 + export templates -----------------------------------------------
+      - name: Godot editor + export templates
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/$GODOT_VERSION"
+          mkdir -p "$HOME/godot" "$HOME/.local/share/godot/export_templates/4.8.stable"
+          curl -sSL -o /tmp/godot.zip "$BASE/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d "$HOME/godot"
+          curl -sSL -o /tmp/templates.tpz "$BASE/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -q /tmp/templates.tpz -d /tmp/tpl
+          mv /tmp/tpl/templates/* "$HOME/.local/share/godot/export_templates/4.8.stable/"
+          chmod +x "$HOME/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Debug keystore + Godot editor settings
+        run: |
+          mkdir -p "$HOME/.android" "$HOME/.config/godot"
+          keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          cat > "$HOME/.config/godot/editor_settings-4.8.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+          cat "$HOME/.config/godot/editor_settings-4.8.tres"
+
+      - name: Export debug APK
+        run: |
+          GODOT="$HOME/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          "$GODOT" --headless --path . --import || true
+          mkdir -p build
+          "$GODOT" --headless --path . --export-debug "Android" build/line-practice-mvp.apk
+          ls -la build
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: line-practice-mvp-apk
+          path: build/*.apk
+          if-no-files-found: error
+
+      - name: Attach APK to release (tag pushes)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" build/*.apk --title "${{ github.ref_name }}" --generate-notes
