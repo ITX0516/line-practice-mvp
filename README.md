@@ -59,11 +59,26 @@ godot --headless --path . -s tests/test_rustyac.gd -- --car=ks_toyota_gt86
 godot --headless --fixed-fps 60 --path . -s tests/test_scene.gd
 ```
 
-## 安卓
+## 安卓（GitHub Actions 打包）
 
-- 桌面版已验证。安卓真机**还没跑过**：本机没有 Android SDK/NDK，没编出 `rustyac_bridge.android.arm64.so`（`.gdextension` 里的 android 两行先注释着）。
-- 出安卓包时：装 NDK → `rustup target add aarch64-linux-android` → 用 cargo-ndk 或配置 NDK 链接器编译 `rustyac_bridge` 为 `addons/rustyac_physics/bin/rustyac_bridge.android.arm64.so` → 取消 `.gdextension` 里 android 两行注释 → Godot 导出。车辆数据不能打进 APK，需要让用户在手机上任选一个位置放自己的 AC `data`（或首启从 PC 拷入），这步也还没做。
-- 333 Hz 下手机每帧要跑 5~6 步，单步桌面约 12 µs，手机预计慢几倍，发热/续航待真机测。
+本机不需要装 Android SDK/NDK，打包全在 GitHub Actions 里做（`.github/workflows/android.yml`）：
+
+- 触发：push 到 `main`、推送 `v*` tag、或在 Actions 页手动 `workflow_dispatch`。
+- 流程：Rust 1.97.0 + `aarch64-linux-android` + NDK r27c 编出 `rustyac_bridge.android.arm64.so` → 下载 Godot 4.8 Linux 编辑器和导出模板 → JDK 17 + debug keystore → `godot --headless --export-debug "Android" build/line-practice-mvp.apk` → 上传 artifact `line-practice-mvp-apk`；推 `v*` tag 时自动挂到 Release。
+- 产物：debug 签名的 `line-practice-mvp.apk`（仅 arm64-v8a，包名 `com.linepractice.mvp`）。手机上装之前允许未知来源。
+
+首次在手机上运行（APK 里不含 Kunos 数据）：
+
+1. 把 PC 上 `assettocorsa/content/cars/ks_toyota_gt86/data.acd` 传到手机（数据线 / 微信文件 / 网盘都行）。
+2. 打开游戏，HUD 会提示找不到数据，屏幕中间出现『选择 data.acd』按钮。
+3. 点按钮 → 系统文件选择器里选那个 `data.acd` → 应用把它复制到 `user://car_data/ks_toyota_gt86/data.acd`（rustyAC 原地解密），立即加载开车。
+4. 之后启动直接读这份数据，不用再选。
+
+说明与未验证项：
+
+- 桌面端可以用同一个按钮走一遍这个流程（文件选择器选 `data.acd`），但安卓真机**还没跑过**，CI 只能证明 APK 能编出来。
+- 手机 333 Hz 下每帧 5~6 步，桌面单步约 12~16 µs，手机耗时、发热、续航待真机实测。
+- 换车：改 `scripts/car_controller.gd` 的 `car_model`（或 `--car=`），并选对应车的 `data.acd`；选的文件统一存成该车型目录下的 `data.acd`。
 
 ## 安装（旧版 APK）
 
