@@ -56,6 +56,9 @@ func _car_available(model: String) -> bool:
 	return FileAccess.file_exists(dir.path_join("data.acd")) or DirAccess.dir_exists_absolute(dir.path_join("data"))
 
 func _spa_available() -> bool:
+	# AC install's full Spa, or the compact Spa pack bundled in the app (phone).
+	if FileAccess.file_exists("res://track_data/spa_pack.zip"):
+		return true
 	return _ac_root != "" and DirAccess.dir_exists_absolute(_ac_root.path_join("content/tracks/spa"))
 
 func _label(text: String, font_size: int, color: Color = Color(0.95, 0.95, 0.95)) -> Label:

@@ -131,7 +131,43 @@ func _resolve_track_folder() -> String:
 		var folder := String(root).path_join("content/tracks/spa")
 		if DirAccess.dir_exists_absolute(folder):
 			return folder
-	return ""
+	# No AC install (phone / exported build): the compact Spa pack bundled in the app.
+	return _prepare_bundled_track("spa")
+
+## The track pack bundled in the APK / PCK: `res://track_data/<name>_pack.zip` holds the
+## physics kn5 (3.kn5), the helper nodes (spawn slots, timing gates), data/ and ai/ of the
+## track. Extracted to user://track_data/<name>/ once on first launch (the PCK is not a
+## real file system for rustyAC). Returns the real folder path, or "" when there is no pack.
+func _prepare_bundled_track(track_name: String) -> String:
+	var pack := "res://track_data/%s_pack.zip" % track_name
+	if not FileAccess.file_exists(pack):
+		return ""
+	var dir := "user://track_data/%s" % track_name
+	var marker := dir.path_join(".ready")
+	if not FileAccess.file_exists(marker):
+		var zip := ZIPReader.new()
+		# ZIPReader reads through FileAccess, so a pack inside the PCK (res://) works.
+		if zip.open(pack) != OK:
+			push_warning("track pack: cannot open " + pack)
+			return ""
+		for entry in zip.get_files():
+			if entry.ends_with("/"):
+				continue
+			var dst_path := dir.path_join(entry)
+			DirAccess.make_dir_recursive_absolute(dst_path.get_base_dir())
+			var data := zip.read_file(entry)
+			var out := FileAccess.open(dst_path, FileAccess.WRITE)
+			if out == null:
+				push_warning("track pack: cannot write " + dst_path)
+				return ""
+			out.store_buffer(data)
+			out.close()
+		zip.close()
+		var m := FileAccess.open(marker, FileAccess.WRITE)
+		if m != null:
+			m.store_string("ok")
+			m.close()
+	return ProjectSettings.globalize_path(dir)
 
 func _load_car() -> bool:
 	var err := str(_physics.load_car(_data_path, track_radius_x, track_radius_z, track_half_width))

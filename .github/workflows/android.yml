@@ -25,8 +25,8 @@ jobs:
       - name: Force non-gradle export preset
         run: |
           sed -i 's/^gradle_build\/use_gradle_build=true/gradle_build\/use_gradle_build=false/' export_presets.cfg
-          # bundled car data (car_data/<model>/data.acd) are non-resource files: keep them in the PCK
-          grep -q '^include_filter="car_data' export_presets.cfg || sed -i 's|^include_filter=""|include_filter="car_data/*, *.acd"|' export_presets.cfg
+          # bundled car data and the Spa pack are non-resource files: keep them in the PCK
+          sed -i 's|^include_filter=.*|include_filter="car_data/*, *.acd, track_data/*"|' export_presets.cfg
           grep -n "use_gradle_build\|include_filter" export_presets.cfg
 
       # ---- Rust bridge for Android arm64 ------------------------------------------------

@@ -72,7 +72,7 @@ HUD：左上速度、物理状态（每帧步数 / 累计步数 / 赛道 / 档�
 ## 资源来源（车和赛道从哪来）
 
 - rustyAC 仓库**不带任何车或赛道**（Kunos 的内容不进它的仓库；它的浏览器版预览包也是用 `tools/web_pack` 从你自己的 AC 安装里拷出来的）。所以这里的车和赛道全部直接读你自己的 Assetto Corsa 安装：车 `content/cars/<model>/data(.acd)`，赛道 `content/tracks/<name>`（默认 `spa`，另有 monza、ks_nordschleife、ks_brands_hatch 等已安装赛道可换）。
-- 手机端开箱即玩：`car_data/<model>/data.acd` 打包进了 APK（8 辆车：Porsche 911 GT3 R 2016、GT86、MX-5 ND、BMW Z4、M3 E92、Ferrari 458、718 Cayman S、Abarth 500，共约 1.4 MB，只有车辆数据、没有模型/贴图/赛道）。首次启动时自动把 `res://car_data/<model>/data.acd` 复制到 `user://car_data/<model>/data.acd`（res:// 在 PCK 里，rustyAC 读真实文件），直接开车，不用选文件、不用装 AC。手机端没有赛道文件，使用椭圆练习场（主界面 Spa 选项自动禁用）；Spa 的完整画面与真实赛道物理需要桌面 + 本机 AC 安装。
+- 手机端开箱即玩：`car_data/<model>/data.acd` 打包进了 APK（8 辆车：Porsche 911 GT3 R 2016、GT86、MX-5 ND、BMW Z4、M3 E92、Ferrari 458、718 Cayman S、Abarth 500，共约 1.4 MB，只有车辆数据、没有模型/贴图/赛道）。首次启动时自动把 `res://car_data/<model>/data.acd` 复制到 `user://car_data/<model>/data.acd`（res:// 在 PCK 里，rustyAC 读真实文件），直接开车，不用选文件、不用装 AC。手机端也能跑 Spa：`track_data/spa_pack.zip`（36 MB：物理网格 `3.kn5`、从 `spa.kn5` 抽出的 500 个 `AC_*` 辅助节点（发车格/维修区/计时门，46 KB）、`data/`、`ai/` 两条线）打进 APK，首次启动解压到 `user://track_data/spa/`（约 75 MB，0.3 s），`load_track` 直接读它——真 Spa 物理、真实发车位与计时线；手机端画面用按表面上色的物理网格（588,295 三角形 / 21 个表面，无贴图），桌面有 AC 安装时仍优先用完整 AC Spa（含 441 MB 视觉 kn5 和贴图）。
 
 ## 构建 Rust 扩展（Windows）
 
