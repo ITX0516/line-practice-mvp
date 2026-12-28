@@ -1,0 +1,18 @@
+[package]
+name = "rustyac_bridge"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "GDExtension bridge that runs rustyAC's Vanilla (Assetto Corsa) car physics inside Godot."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+godot = { version = "0.5.6", default-features = false, features = ["api-4-7"] }
+rustyac-physics = { path = "../../third_party/rustyAC/crates/rustyac-physics" }
+
+[profile.release]
+opt-level = 3
+codegen-units = 4

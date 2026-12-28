@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rustyac-content",
+    "crates/rustyac-math",
+    "crates/rustyac-ode",
+    "crates/rustyac-physics",
+]
+
+[workspace.package]
+version = "1.2.0"
+edition = "2021"
+authors = ["thesupersupersigma"]
+publish = false

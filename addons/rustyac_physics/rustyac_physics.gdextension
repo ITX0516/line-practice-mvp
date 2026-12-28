@@ -1,0 +1,14 @@
+[configuration]
+
+entry_symbol = "rustyac_bridge_init"
+compatibility_minimum = "4.2"
+reloadable = false
+
+[libraries]
+
+windows.debug.x86_64 = "res://addons/rustyac_physics/bin/rustyac_bridge.dll"
+windows.release.x86_64 = "res://addons/rustyac_physics/bin/rustyac_bridge.dll"
+; Android arm64 is not built yet (no NDK on the dev machine). After building
+; rustyac_bridge.android.arm64.so with the NDK, uncomment:
+; android.debug.arm64 = "res://addons/rustyac_physics/bin/rustyac_bridge.android.arm64.so"
+; android.release.arm64 = "res://addons/rustyac_physics/bin/rustyac_bridge.android.arm64.so"
