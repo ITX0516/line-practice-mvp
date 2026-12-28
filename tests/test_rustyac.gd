@@ -70,6 +70,17 @@ func _run() -> int:
 	var stopped := float(car.get_state().get("speed_kmh", 0.0))
 	print("BRAKE speed_kmh=%.2f" % stopped)
 	ok = ok and stopped < 5.0
+
+	# Analog pad steering (set_controls_analog): full right from rest must turn the car right
+	# (facing +Z, right is -X) and accelerate.
+	var before: Vector3 = car.get_state().get("position", Vector3.ZERO)
+	for i in 90:
+		car.set_controls_analog(1.0, 0.6, 0.0)
+		car.advance(TICK)
+	var after: Vector3 = car.get_state().get("position", Vector3.ZERO)
+	var analog_kmh := float(car.get_state().get("speed_kmh", 0.0))
+	print("ANALOG speed_kmh=%.1f dx=%.2f" % [analog_kmh, after.x - before.x])
+	ok = ok and analog_kmh > 5.0 and after.x < before.x - 0.3
 	car.queue_free()
 
 	# --- 2) The real oval: start on the grass inside the ring, same throttle. ---

@@ -7,18 +7,35 @@
 //! (333.33 Hz) from an accumulator. Rendering interpolates between the last two
 //! physics steps with [`RustyACCar::sample_transform`].
 //!
+//! Two kinds of ground:
+//! * no track loaded: the flat test plane with an elliptical asphalt ring
+//!   ([`OvalGround`], same ellipse as `scripts/track_builder.gd`), grass off the ring;
+//! * a track loaded with [`RustyACCar::load_track`]: rustyAC's own `Track` (physics
+//!   meshes, surfaces, walls, timing lines) as the ground and as the car's collision
+//!   world; [`RustyACCar::build_track_visual`] turns the same physics meshes into
+//!   Godot meshes, coloured by surface, so what you see is exactly what you drive on.
+//!
 //! rustyAC needs an Assetto Corsa car data folder (`car.ini`, `tyres.ini`,
-//! `drivetrain.ini`, ...). It is loaded from the user's own AC install and is
-//! never bundled with this project.
+//! `drivetrain.ini`, ...) and, for a real track, the track's folder. Both are read
+//! from the user's own AC install and are never bundled with this project.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use godot::builtin::{Basis, GString, Quaternion, Transform3D, VarDictionary, Vector3};
-use godot::classes::Node3D;
+use godot::builtin::{
+    Basis, Color, GString, PackedInt32Array, PackedVector3Array, Quaternion, StringName, Transform3D, VarArray,
+    VarDictionary, Variant, Vector3,
+};
+use godot::classes::base_material_3d::CullMode;
+use godot::classes::mesh::PrimitiveType;
+use godot::classes::{ArrayMesh, MeshInstance3D, Node, Node3D, StandardMaterial3D};
+use godot::obj::NewGd;
 use godot::prelude::*;
 
 use rustyac_physics::car::vanilla_car::{ScriptedDevice, VanillaCar};
 use rustyac_physics::car::ChassisEnvironment;
+use rustyac_physics::track::{Track, TrackGround};
 use rustyac_physics::tyre::{RayCastResult, RayTrackCollisionProvider, SurfaceDef};
 use rustyac_physics::vecmath::{Mat44f, Vec3f};
 
@@ -55,6 +72,13 @@ fn ac_to_godot_basis(m: &Mat44f) -> Basis {
 
 fn godot_to_ac_pos(p: Vector3) -> Vec3f {
     Vec3f::new(p.x, p.y, -p.z)
+}
+
+/// `<root>/content/cars/<model>/data` -> `<root>` (for the car's `collider.kn5`).
+fn ac_root_of(data_path: &str) -> Option<PathBuf> {
+    let p = Path::new(data_path);
+    let root = p.parent()?.parent()?.parent()?.parent()?;
+    root.join("content").is_dir().then(|| root.to_path_buf())
 }
 
 /// The road under the wheels for the flat box track: a plane at y = 0 with an elliptical
@@ -115,8 +139,8 @@ impl RayTrackCollisionProvider for OvalGround {
 /// One rustyAC car plus the fixed-step accumulator and the interpolation poses.
 struct Sim {
     car: VanillaCar<ScriptedDevice>,
-    /// Copy of the car's ground, to tell the HUD whether the car is on the asphalt.
-    ground: OvalGround,
+    /// The flat oval ground, or `None` when the car drives on a loaded track.
+    ground: Option<OvalGround>,
     /// Steps run since the car was built.
     steps: u64,
     /// Physics clock (ms) when the car was built; step `n` is stamped `start_ms + n * 3`.
@@ -135,11 +159,13 @@ struct Sim {
     gas: f32,
     brake: f32,
     handbrake: f32,
+    shift_up: bool,
+    shift_down: bool,
 }
 
 impl Sim {
-    fn new(mut car: VanillaCar<ScriptedDevice>, ground: OvalGround) -> Sim {
-        // Mobile has no clutch pedal or shifter: the game's own aids do it.
+    fn new(mut car: VanillaCar<ScriptedDevice>, ground: Option<OvalGround>) -> Sim {
+        // No clutch pedal on a phone or pad: the game's own automatic clutch.
         car.car.autoclutch.use_auto_on_start = true;
         car.car.autoclutch.use_auto_on_change = true;
         car.car.auto_shifter.is_active = true;
@@ -158,6 +184,8 @@ impl Sim {
             gas: 0.0,
             brake: 0.0,
             handbrake: 0.0,
+            shift_up: false,
+            shift_down: false,
         }
     }
 
@@ -177,7 +205,7 @@ impl Sim {
         self.curr_rot = r;
     }
 
-    /// Puts the car on the flat ground at a Godot position, facing the Godot yaw (rad).
+    /// Puts the car on the road at a Godot position, facing the Godot yaw (rad).
     fn place(&mut self, godot_pos: Vector3, yaw: f32) {
         let (sin, cos) = yaw.sin_cos();
         // Godot forward (-Z) turned by yaw about +Y.
@@ -198,7 +226,8 @@ impl Sim {
     }
 
     /// One AC step. `clutch` 1 = pedal released (engaged), 0 = pedal pressed.
-    fn step_with(&mut self, gas: f32, brake: f32, steer: f32, handbrake: f32, gear_up: bool, clutch: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn step_with(&mut self, gas: f32, brake: f32, steer: f32, handbrake: f32, gear_up: bool, gear_dn: bool, clutch: f32) {
         {
             let c = &mut self.car.device.controls;
             c.gas = gas.clamp(0.0, 1.0);
@@ -209,7 +238,7 @@ impl Sim {
             c.steer = -steer.clamp(-1.0, 1.0);
             c.hand_brake = handbrake.clamp(0.0, 1.0);
             c.gear_up = gear_up;
-            c.gear_dn = false;
+            c.gear_dn = gear_dn;
             c.clutch = clutch;
             c.requested_gear_index = -1;
         }
@@ -224,7 +253,7 @@ impl Sim {
         let total = SPAWN_REST_STEPS + SPAWN_SHIFT_STEPS + SPAWN_SETTLE_STEPS;
         for i in 0..total {
             let gear_up = (SPAWN_REST_STEPS..SPAWN_REST_STEPS + SPAWN_SHIFT_STEPS).contains(&i);
-            self.step_with(0.0, 0.0, 0.0, 0.0, gear_up, 1.0);
+            self.step_with(0.0, 0.0, 0.0, 0.0, gear_up, false, 1.0);
         }
         self.accumulator = 0.0;
         self.sync_pose_now();
@@ -243,8 +272,8 @@ impl Sim {
             } else {
                 (self.steer - step).max(self.steer_target)
             };
-            let (gas, brake, steer, handbrake) = (self.gas, self.brake, self.steer, self.handbrake);
-            self.step_with(gas, brake, steer, handbrake, false, 1.0);
+            let (gas, brake, steer, handbrake, up, down) = (self.gas, self.brake, self.steer, self.handbrake, self.shift_up, self.shift_down);
+            self.step_with(gas, brake, steer, handbrake, up, down, 1.0);
             self.accumulator -= DT as f64;
             ran += 1;
         }
@@ -271,30 +300,225 @@ impl Sim {
     }
 }
 
+/// Albedo for a track surface key (rustyAC's `TrackSurface::key`, from the track's
+/// `surfaces.ini`): asphalt grey, kerbs red, grass green, walls concrete, ...
+fn surface_color(key: &str) -> Color {
+    let k = key.to_ascii_uppercase();
+    if k.contains("BLUE") {
+        Color::from_rgb(0.16, 0.27, 0.55)
+    } else if k.contains("GREEN") && k.starts_with("ASPH") {
+        Color::from_rgb(0.15, 0.42, 0.22)
+    } else if k.contains("RED") && k.starts_with("ASPH") {
+        Color::from_rgb(0.58, 0.16, 0.16)
+    } else if k.contains("VIOLET") {
+        Color::from_rgb(0.42, 0.25, 0.55)
+    } else if k.starts_with("ASPH") || k.contains("ROAD") || k.contains("PIT") {
+        Color::from_rgb(0.17, 0.17, 0.18)
+    } else if k.contains("KERB") || k.contains("CURB") {
+        Color::from_rgb(0.72, 0.2, 0.15)
+    } else if k.contains("GRASS") || k.starts_with("GRS") {
+        Color::from_rgb(0.18, 0.38, 0.16)
+    } else if k.contains("SAND") || k.contains("DIRT") {
+        Color::from_rgb(0.62, 0.56, 0.42)
+    } else if k.contains("WALL") || k.contains("CONCR") || k.contains("BLOCK") || k.contains("OUT") || k.contains("CRP") {
+        Color::from_rgb(0.56, 0.57, 0.59)
+    } else if k.contains("CARPET") {
+        Color::from_rgb(0.25, 0.3, 0.45)
+    } else if k.contains("GRILLE") || k.contains("GUTTER") {
+        Color::from_rgb(0.36, 0.36, 0.38)
+    } else {
+        Color::from_rgb(0.42, 0.43, 0.45)
+    }
+}
+
 #[derive(GodotClass)]
 #[class(init, base = Node3D)]
 struct RustyACCar {
     base: Base<Node3D>,
     sim: Option<Sim>,
+    /// The loaded AC track (physics meshes, surfaces, walls); `None`: flat oval ground.
+    track: Option<Arc<Track>>,
 }
 
 #[godot_api]
 impl RustyACCar {
-    /// Loads an Assetto Corsa car data folder and puts the car at the origin facing -Z.
-    /// `radius_x`, `radius_z`, `half_width`: the asphalt ring of the flat ground (m), same
-    /// ellipse as `scripts/track_builder.gd`; off the ring the surface is grass.
+    /// Loads an Assetto Corsa track folder (e.g. `.../content/tracks/spa`). `layout` is the
+    /// track's config folder (`""` for the default layout). Must be called before `load_car`.
     /// Returns an empty string on success, the error message otherwise.
+    #[func]
+    fn load_track(&mut self, folder: GString, layout: GString) -> GString {
+        let folder_s = folder.to_string();
+        let layout_s = layout.to_string();
+        match rustyac_physics::track::load_track(Path::new(&folder_s), &layout_s) {
+            Ok((track, _report)) => {
+                self.track = Some(Arc::new(track));
+                GString::new()
+            }
+            Err(e) => GString::from(format!("rustyAC track: {e}").as_str()),
+        }
+    }
+
+    /// What the loaded track gives: `loaded`, `name`, `length` (m), `spawn_position`
+    /// (Godot space), `spawn_yaw` (Godot yaw, rad), `has_spawn`, `ai_line` (bool).
+    #[func]
+    fn get_track_info(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(track) = &self.track else {
+            d.set("loaded", false);
+            return d;
+        };
+        d.set("loaded", true);
+        d.set("name", track.name.as_str());
+        d.set("length", track.length() as f64);
+        d.set("ai_line", track.ai_line().is_some());
+        let pose = track
+            .spawn_pose("START", 0)
+            .or_else(|| track.spawn_pose("PIT", 0))
+            .or_else(|| track.spawn_pose("HOTLAP_START", 0));
+        if let Some((pos, tail)) = pose {
+            d.set("spawn_position", ac_to_godot_pos(pos));
+            // AC forward = -tail; Godot forward = F(forward_ac); yaw from forward (-sin, 0, -cos).
+            let fwd_ac = Vec3f::new(-tail.x, -tail.y, -tail.z);
+            let fwd_g = ac_to_godot_pos(fwd_ac);
+            d.set("spawn_yaw", (-fwd_g.x).atan2(-fwd_g.z) as f64);
+            d.set("has_spawn", true);
+        } else {
+            d.set("has_spawn", false);
+        }
+        d
+    }
+
+    /// Builds Godot meshes for the loaded track's physics meshes under `parent`, one
+    /// `MeshInstance3D` per surface key (asphalt, kerbs, grass, walls, ...), coloured by
+    /// surface. The geometry is the physics geometry itself (AC axes -> Godot axes), so
+    /// the picture matches the road and walls the car actually hits. Returns the number of
+    /// triangles, or -1 when no track is loaded.
+    #[func]
+    fn build_track_visual(&self, mut parent: Gd<Node>) -> i64 {
+        struct Group {
+            verts: PackedVector3Array,
+            normals: PackedVector3Array,
+            indices: PackedInt32Array,
+            color: Color,
+            tris: i64,
+        }
+        let Some(track) = &self.track else { return -1 };
+        let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+        for (i, geom) in track.world.meshes.iter().enumerate() {
+            let key = track.surfaces.get(i).map(|s| s.key.clone()).unwrap_or_default();
+            let color = surface_color(&key);
+            let group = groups.entry(key).or_insert_with(|| Group {
+                verts: PackedVector3Array::new(),
+                normals: PackedVector3Array::new(),
+                indices: PackedInt32Array::new(),
+                color,
+                tris: 0,
+            });
+            let mesh = &geom.data.mesh;
+            let vcount = mesh.vertices.len();
+            if vcount == 0 || vcount > u16::MAX as usize {
+                continue;
+            }
+            let base = group.verts.len() as i32;
+            for v in &mesh.vertices {
+                group.verts.push(Vector3::new(v[0], v[1], -v[2]));
+            }
+            // Smooth vertex normals from the face normals; the Z flip mirrors normals too.
+            let mut normals = vec![[0.0f32; 3]; vcount];
+            let idx = &mesh.indices;
+            let mut t = 0usize;
+            while t + 2 < idx.len() {
+                let (a, b, c) = (idx[t] as usize, idx[t + 1] as usize, idx[t + 2] as usize);
+                t += 3;
+                if a >= vcount || b >= vcount || c >= vcount {
+                    continue;
+                }
+                let (va, vb, vc) = (mesh.vertices[a], mesh.vertices[b], mesh.vertices[c]);
+                let ab = [vb[0] - va[0], vb[1] - va[1], vb[2] - va[2]];
+                let ac = [vc[0] - va[0], vc[1] - va[1], vc[2] - va[2]];
+                let n = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                for &k in &[a, b, c] {
+                    normals[k][0] += n[0];
+                    normals[k][1] += n[1];
+                    normals[k][2] += n[2];
+                }
+                // Reflecting Z flips the winding: emit a, c, b.
+                group.indices.push(base + a as i32);
+                group.indices.push(base + c as i32);
+                group.indices.push(base + b as i32);
+                group.tris += 1;
+            }
+            for n in &normals {
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                let (x, y, z) = if len > 1e-9 { (n[0] / len, n[1] / len, n[2] / len) } else { (0.0, 1.0, 0.0) };
+                group.normals.push(Vector3::new(x, y, -z));
+            }
+        }
+        let mut total_tris = 0i64;
+        for (key, group) in groups {
+            if group.indices.is_empty() {
+                continue;
+            }
+            let mut arrays = VarArray::new();
+            arrays.resize(13, &Variant::nil());
+            arrays.set(0, &Variant::from(group.verts));
+            arrays.set(1, &Variant::from(group.normals));
+            arrays.set(12, &Variant::from(group.indices));
+            let mut mesh = ArrayMesh::new_gd();
+            mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays);
+            let mut mat = StandardMaterial3D::new_gd();
+            mat.set_albedo(group.color);
+            mat.set_roughness(0.95);
+            mat.set_specular(0.15);
+            mat.set_metallic(0.0);
+            mat.set_cull_mode(CullMode::DISABLED);
+            let mut mi = MeshInstance3D::new_alloc();
+            mi.set_name(&StringName::from(format!("Surface_{key}").as_str()));
+            mi.set_mesh(&mesh);
+            mi.set_material_override(&mat);
+            parent.add_child(&mi);
+            total_tris += group.tris;
+        }
+        total_tris
+    }
+
+    /// Loads an Assetto Corsa car data folder. With a track loaded the car drives on the
+    /// track (ground, walls, spawn); otherwise on the flat oval ground (`radius_x`,
+    /// `radius_z`, `half_width`: the asphalt ring in m, same ellipse as
+    /// `scripts/track_builder.gd`). Returns an empty string on success.
     #[func]
     fn load_car(&mut self, data_path: GString, radius_x: f32, radius_z: f32, half_width: f32) -> GString {
         let path = data_path.to_string();
         let env = ChassisEnvironment::default();
         let device = ScriptedDevice::default();
-        let ground = OvalGround { radius_x, radius_z, half_width };
-        let car = match VanillaCar::new(Path::new(&path), env, Box::new(ground), RAND_SEED, 0.0, device) {
-            Ok(car) => car,
-            Err(e) => return GString::from(format!("rustyAC: {e}").as_str()),
+        let oval = OvalGround { radius_x, radius_z, half_width };
+        let track = self.track.clone();
+        let (car, ground) = match track.clone() {
+            Some(track) => {
+                let ground_box: Box<dyn RayTrackCollisionProvider + Send> = Box::new(TrackGround(Arc::clone(&track)));
+                match VanillaCar::new(Path::new(&path), env, ground_box, RAND_SEED, 0.0, device) {
+                    Ok(car) => (car, None),
+                    Err(e) => return GString::from(format!("rustyAC: {e}").as_str()),
+                }
+            }
+            None => match VanillaCar::new(Path::new(&path), env, Box::new(oval), RAND_SEED, 0.0, device) {
+                Ok(car) => (car, Some(oval)),
+                Err(e) => return GString::from(format!("rustyAC: {e}").as_str()),
+            },
         };
         let mut sim = Sim::new(car, ground);
+        if let Some(track) = track {
+            // Timing lines, lap invalidation and the collision pass against the track's meshes.
+            sim.car.car.set_track(track);
+            if let Some(root) = ac_root_of(&path) {
+                // The car's own `collider.kn5` for wall contacts; the floor boxes work without it.
+                let _ = sim.car.car.load_collider_mesh(&root);
+            }
+        }
         sim.place(Vector3::ZERO, 0.0);
         sim.run_spawn();
         self.sim = Some(sim);
@@ -311,6 +535,7 @@ impl RustyACCar {
     }
 
     /// Player input. `steer` -1..1 (positive = right), `gas` / `brake` 0..1.
+    /// Steering ramps toward the target (touch buttons / keyboard).
     #[func]
     fn set_controls(&mut self, steer: f32, gas: f32, brake: f32) {
         let Some(sim) = self.sim.as_mut() else { return };
@@ -319,10 +544,40 @@ impl RustyACCar {
         sim.brake = brake.clamp(0.0, 1.0);
     }
 
+    /// Player input from an analog stick / wheel: `steer` is the steering position and is
+    /// applied as given, without the touch/keyboard ramp.
+    #[func]
+    fn set_controls_analog(&mut self, steer: f32, gas: f32, brake: f32) {
+        let Some(sim) = self.sim.as_mut() else { return };
+        let s = steer.clamp(-1.0, 1.0);
+        sim.steer_target = s;
+        sim.steer = s;
+        sim.gas = gas.clamp(0.0, 1.0);
+        sim.brake = brake.clamp(0.0, 1.0);
+    }
+
     #[func]
     fn set_handbrake(&mut self, value: f32) {
         if let Some(sim) = self.sim.as_mut() {
             sim.handbrake = value.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Gear paddles: held while the button is down (ignored with the automatic gearbox on).
+    #[func]
+    fn set_shift(&mut self, up: bool, down: bool) {
+        if let Some(sim) = self.sim.as_mut() {
+            sim.shift_up = up;
+            sim.shift_down = down;
+        }
+    }
+
+    /// AC's "automatic gearbox" aid: true = the auto shifter changes gears (default),
+    /// false = manual, driven by `set_shift`.
+    #[func]
+    fn set_auto_gearbox(&mut self, enabled: bool) {
+        if let Some(sim) = self.sim.as_mut() {
+            sim.car.car.auto_shifter.is_active = enabled;
         }
     }
 
@@ -345,7 +600,7 @@ impl RustyACCar {
     }
 
     /// Telemetry for the HUD and tests: speed_kmh, rpm, gear (AC shared-memory
-    /// numbering: 0 R, 1 N, 2 first...), steps, position, velocity, steer.
+    /// numbering: 0 R, 1 N, 2 first...), steps, position, velocity, steer, on_track.
     #[func]
     fn get_state(&self) -> VarDictionary {
         let mut d = VarDictionary::new();
@@ -362,8 +617,15 @@ impl RustyACCar {
         d.set("velocity", ac_to_godot_pos(chassis.core.get_velocity(chassis.body)));
         d.set("steer", sim.steer as f64);
         d.set("has_telemetry", page.is_some());
-        let ac = godot_to_ac_pos(sim.curr_pos);
-        d.set("on_track", sim.ground.on_track(ac.x, ac.z));
+        let on_track = match sim.ground {
+            Some(oval) => {
+                let ac = godot_to_ac_pos(sim.curr_pos);
+                oval.on_track(ac.x, ac.z)
+            }
+            // A real track decides validity through its own surfaces; no oval flag here.
+            None => true,
+        };
+        d.set("on_track", on_track);
         d
     }
 

@@ -3,19 +3,34 @@ extends Node3D
 ##
 ## The physics runs in the Rust GDExtension node `Physics` (class RustyACCar, see
 ## addons/rustyac_physics and native/rustyac_bridge). Godot only renders, reads touch /
-## keyboard input, and keeps its default 60 Hz physics tick: every tick this script hands
-## `delta` to the extension, which runs as many 3 ms AC steps as fit in an accumulator.
+## keyboard / gamepad input, and keeps its default 60 Hz physics tick: every tick this
+## script hands `delta` to the extension, which runs as many 3 ms AC steps as fit in an
+## accumulator.
+##
+## Ground: if an Assetto Corsa track folder is found (auto: the AC install's
+## `content/tracks/spa`, or RUSTYAC_TRACK / `track_folder`), the car drives on rustyAC's
+## real `Track` (physics meshes, kerbs, grass, walls) and the track's meshes are shown in
+## Godot; otherwise on the flat oval ground (same ellipse as `scripts/track_builder.gd`).
+##
+## Input: `scripts/controls.gd` (AC default keys + Xbox/PS4 pad, linear pad axes, all
+## rebindable and saved to user://controls.cfg); the on-screen touch buttons still work.
 ##
 ## The car's AC data (car.ini, tyres.ini, drivetrain.ini, ...) is read from the user's own
-## Assetto Corsa install (or a data folder given by RUSTYAC_CAR_DATA). It is never bundled
-## with this project.
+## Assetto Corsa install, RUSTYAC_CAR_DATA, or the data.acd picked into user://car_data/.
 
 ## AC physics step, s.
 const STEP_S := 0.003
+const Gamepad := preload("res://scripts/gamepad.gd")
+const Controls := preload("res://scripts/controls.gd")
 
 @export var car_model: String = "ks_toyota_gt86"
+## Flat-ground spawn (used when no AC track is loaded; the real track gives its own grid slot).
 @export var spawn_position: Vector3 = Vector3(55.0, 0.0, 0.0)
 @export var spawn_yaw: float = PI
+## Track to load: "" = auto (RUSTYAC_TRACK, else the AC install's content/tracks/spa).
+@export var track_folder: String = ""
+@export var track_layout: String = ""
+@export var use_track: bool = true
 ## Asphalt ring of the flat ground: keep in sync with scripts/track_builder.gd
 ## (ellipse radii and half of track_width). Off the ring the surface is grass.
 @export var track_radius_x: float = 55.0
@@ -23,10 +38,17 @@ const STEP_S := 0.003
 @export var track_half_width: float = 5.0
 
 var _physics
+var _pad
+var controls
 var _loaded: bool = false
 var _load_error: String = ""
 var _data_path: String = ""
 var _model: String = ""
+var _track_loaded: bool = false
+var _track_name: String = ""
+var _track_length: float = 0.0
+var _spawn_pos: Vector3 = Vector3.ZERO
+var _spawn_yaw: float = 0.0
 var _steer: float = 0.0
 var _throttle: float = 0.0
 var _brake: float = 0.0
@@ -35,11 +57,20 @@ var _steps_total: int = 0
 var _file_dialog: FileDialog
 
 func _ready() -> void:
+	_pad = Gamepad.new()
+	controls = Controls.new()
+	controls.load_file()
+	controls.changed.connect(_apply_controls)
+	_spawn_pos = spawn_position
+	_spawn_yaw = spawn_yaw
 	_physics = get_node_or_null("Physics")
 	if _physics == null:
 		_load_error = "缺少 Physics 节点（RustyACCar 扩展未加载）"
 		push_error(_load_error)
 		return
+	if use_track and not _has_flag("--no-track"):
+		_load_track()
+	_apply_controls()
 	_model = _requested_model()
 	_data_path = _resolve_car_data(_model)
 	if _data_path == "":
@@ -48,30 +79,76 @@ func _ready() -> void:
 		return
 	_loaded = _load_car()
 
+func _apply_controls() -> void:
+	if _physics != null and _physics.has_method("set_auto_gearbox"):
+		_physics.set_auto_gearbox(controls.auto_gearbox)
+
+func _load_track() -> void:
+	var folder := _resolve_track_folder()
+	if folder == "":
+		return
+	var err := str(_physics.load_track(folder, track_layout))
+	if err != "":
+		push_warning("rustyAC 赛道加载失败，改用椭圆地面：" + err)
+		return
+	var info: Dictionary = _physics.get_track_info()
+	_track_loaded = bool(info.get("loaded", false))
+	_track_name = str(info.get("name", ""))
+	_track_length = float(info.get("length", 0.0))
+	if bool(info.get("has_spawn", false)):
+		_spawn_pos = info.get("spawn_position", spawn_position)
+		_spawn_yaw = float(info.get("spawn_yaw", spawn_yaw))
+
+func _resolve_track_folder() -> String:
+	if track_folder != "":
+		return track_folder
+	for arg in OS.get_cmdline_args() + OS.get_cmdline_user_args():
+		if arg.begins_with("--track="):
+			return arg.substr(8)
+	var env_track := OS.get_environment("RUSTYAC_TRACK")
+	if env_track != "":
+		return env_track
+	for root in _ac_roots():
+		var folder := String(root).path_join("content/tracks/spa")
+		if DirAccess.dir_exists_absolute(folder):
+			return folder
+	return ""
+
 func _load_car() -> bool:
 	var err := str(_physics.load_car(_data_path, track_radius_x, track_radius_z, track_half_width))
 	if err != "":
 		_load_error = err
 		push_error("rustyAC 加载失败：" + err)
 		return false
-	_physics.reset_car(spawn_position, spawn_yaw)
+	_physics.reset_car(_spawn_pos, _spawn_yaw)
 	_steps_total = int(_physics.get_step_count())
 	_steps_last_tick = 0
 	return true
 
 func _physics_process(delta: float) -> void:
-	# Keyboard fallback for desktop testing (arrow keys).
-	var k_throttle: float = Input.get_action_strength("ui_up")
-	var k_brake: float = Input.get_action_strength("ui_down")
-	var k_steer: float = Input.get_axis("ui_left", "ui_right")
-	var th: float = maxf(_throttle, k_throttle)
-	var br: float = maxf(_brake, k_brake)
-	var st: float = _steer
-	if absf(k_steer) > 0.01:
-		st = k_steer
+	var c: Dictionary = controls.poll(_pad)
+	var steer: float = float(c.get("steer", 0.0))
+	var throttle: float = float(c.get("throttle", 0.0))
+	var brake: float = float(c.get("brake", 0.0))
+	var analog: bool = bool(c.get("analog", false))
+	# On-screen touch buttons (steer ramps in Rust; throttle/brake 0 or 1).
+	if absf(steer) < 0.001 and absf(_steer) > 0.001:
+		steer = _steer
+	throttle = maxf(throttle, _throttle)
+	brake = maxf(brake, _brake)
 	if not _loaded:
 		return
-	_physics.set_controls(st, th, br)
+	if bool(c.get("reset", false)):
+		reset_car()
+	if _physics.has_method("set_handbrake"):
+		_physics.set_handbrake(float(c.get("handbrake", 0.0)))
+	if _physics.has_method("set_shift"):
+		_physics.set_shift(bool(c.get("gear_up", false)), bool(c.get("gear_dn", false)))
+	if analog:
+		# Pad stick position is applied as given (no touch/keyboard steering ramp).
+		_physics.set_controls_analog(steer, throttle, brake)
+	else:
+		_physics.set_controls(steer, throttle, brake)
 	_steps_last_tick = int(_physics.advance(delta))
 	_steps_total += _steps_last_tick
 
@@ -88,12 +165,21 @@ func set_controls(steer: float, throttle: float, brake: float) -> void:
 
 func reset_car() -> void:
 	if _loaded:
-		_physics.reset_car(spawn_position, spawn_yaw)
+		_physics.reset_car(_spawn_pos, _spawn_yaw)
 		_steps_total = int(_physics.get_step_count())
 		_steps_last_tick = 0
 
 func is_loaded() -> bool:
 	return _loaded
+
+func has_track() -> bool:
+	return _track_loaded
+
+## Builds the loaded track's Godot meshes under `node` (one MeshInstance3D per surface).
+func build_track_visual(node: Node) -> int:
+	if not _track_loaded:
+		return 0
+	return int(_physics.build_track_visual(node))
 
 ## True while the car has no AC data yet (HUD shows the "pick data.acd" button).
 func needs_car_data() -> bool:
@@ -150,7 +236,13 @@ func get_speed_kmh() -> float:
 		return 0.0
 	return float(_physics.get_state().get("speed_kmh", 0.0))
 
-## Text for the HUD: physics status, step counts, gear and rpm.
+## HUD hint: the connected pad's controls (per current bindings), else touch/keyboard.
+func get_hint_text() -> String:
+	if controls == null:
+		return ""
+	return controls.hint_text(_pad)
+
+## Text for the HUD: physics status, track, step counts, gear and rpm.
 func get_hud_text() -> String:
 	if not _loaded:
 		return "物理: rustyAC 未加载\n" + _load_error
@@ -158,10 +250,14 @@ func get_hud_text() -> String:
 	var gear_raw := int(s.get("gear", 1))
 	var gear_txt := "R" if gear_raw == 0 else ("N" if gear_raw == 1 else str(gear_raw - 1))
 	var on_track: bool = bool(s.get("on_track", true))
-	return "物理: rustyAC Vanilla (AC 1:1) · 333.33 Hz · 本帧 %d 步 · 累计 %d 步\n车辆 %s · 档位 %s · %d rpm%s" % [
-		_steps_last_tick, _steps_total, _model, gear_txt, int(s.get("rpm", 0.0)),
+	var track_txt := (" · 赛道 %s %.0fm" % [_track_name, _track_length]) if _track_loaded else ""
+	return "物理: rustyAC Vanilla (AC 1:1) · 333.33 Hz%s · 本帧 %d 步 · 累计 %d 步\n车辆 %s · 档位 %s · %d rpm%s" % [
+		track_txt, _steps_last_tick, _steps_total, _model, gear_txt, int(s.get("rpm", 0.0)),
 		"" if on_track else " · 草地(低抓地)",
 	]
+
+func _has_flag(flag: String) -> bool:
+	return flag in OS.get_cmdline_args() or flag in OS.get_cmdline_user_args()
 
 func _requested_model() -> String:
 	for arg in OS.get_cmdline_args():

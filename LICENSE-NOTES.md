@@ -34,7 +34,12 @@ Track and car meshes are generated at runtime from primitive boxes. No AC
 models, textures, or ini files are included.
 
 ## Known limits
-- The ground is rustyAC's flat test plane (`Ground::Flat`): no track or barrier
-  collision yet, the box track is visual only.
+- Desktop: with an AC install present the car drives on the real `spa` track
+  (rustyAC `Track` physics meshes, surfaces and walls; visuals are the same
+  physics meshes coloured by surface, no textures). Without a track (e.g. on
+  Android, where no track files exist yet) it falls back to the flat oval ground
+  (asphalt ring + AC's `[GRASS]` surface, no barrier collision).
 - Desktop (Windows, Godot 4.8) is tested; the Android build of the extension has
-  not been produced or run on a device yet.
+  been produced by GitHub Actions but not yet run on a device.
+- Gamepads (Xbox 360 / PS4, SDL standard layout) are mapped and unit-tested with
+  a fake pad; they have not been tried with real hardware yet.
