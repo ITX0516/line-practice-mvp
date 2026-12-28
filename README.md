@@ -11,10 +11,12 @@
   - 自动离合 + 自动变速箱（手机没有离合/档杆），出生流程照搬游戏：落地静置 400 步 → 升档脉冲 10 步进 1 档 → 稳定 60 步；
   - 坐标：AC 左手系（+Z 车头）↔ Godot 右手系（-Z 车头），转换在扩展里做。
 - 地面（两种）：
-  - **真实 AC 赛道（默认）**：自动找 AC 安装里的 `content/tracks/spa`（Spa-Francorchamps，6946 m），用 rustyAC 自己的 `Track` 载入——物理网格、`surfaces.ini` 表面（沥青/路肩/草地/砂石/墙）、护栏碰撞、计时线全部是游戏原版数据；`load_car` 用 `TrackGround` 当轮胎射线地面并 `set_track` 让碰撞通道去撞赛道网格，发车点取赛道 `START` 车位。画面直接把**同一份物理网格**按表面类型上色后建成 Godot `ArrayMesh`（`build_track_visual`，Spa 共 588,295 三角形 / 21 个表面，约 0.15 s 建完），所见即所开；没有贴图，是纯色低模风格。可用 `RUSTYAC_TRACK` 指向别的 AC 赛道文件夹（或 `car_controller.gd` 的 `track_folder`），`--no-track` 强制用椭圆地面。
+  - **真实 AC 赛道（默认）**：自动找 AC 安装里的 `content/tracks/spa`（Spa-Francorchamps，6946 m），用 rustyAC 自己的 `Track` 载入——**路面物理就是游戏原版数据**：物理网格（3.kn5 的 455 个网格、588,295 三角形）、`surfaces.ini` 表面（沥青 ASPH-SPA_*、路肩 KERB、草地 GRASS、砂石 SAND、墙 WALL…每个网格带自己的 `SurfaceDef`）、护栏碰撞、计时线；`load_car` 用 `TrackGround` 当轮胎射线地面并 `set_track` 让碰撞通道去撞赛道网格，发车点取赛道 `START` 车位。可用 `RUSTYAC_TRACK` / `--track=` 换别的 AC 赛道，`--no-track` 强制用椭圆地面。
+  - **赛道画面（桌面）**：读赛道 `models.ini` 里的 6 个 kn5 视觉模型（`spa.kn5` 等）连贴图一起导入：1,518,358 三角形、94 个材质、69 张贴图（DDS 的 DXT1/DXT3/DXT5 直接以压缩格式交给 GPU，未压缩 BGRA 转 RGBA，PNG/JPG 也支持），约 0.45 s 建完。AC 的草叶公告板（`ksGrass`，约 97 万三角形、贴图只是遮罩）跳过；因坐标 Z 翻转会让贴图左右镜像，UV 的 U 做了翻转，招牌文字方向正确。不透明表面双面渲染（赛道网格绕序不统一），透明/镂空表面按 kn5 的 alpha 标志处理。手机端没有赛道文件，仍用按表面上色的物理网格。
+  - **赛车画面（桌面）**：读车辆文件夹里的主 kn5（如 `porsche_911_gt3_r.kn5`，297,581 三角形、56 材质、20 贴图，约 0.05 s），不透明材质用背面剔除（所以驾驶舱里看不到外壳、能看到内饰）；读不到时退回方块车。
   - **椭圆地面（找不到赛道时的后备）**：桥里自己实现的 `OvalGround`（AC 的 `RayTrackCollisionProvider`），平面 y=0，椭圆沥青环（半径 55/35 m、半宽 5 m，与 `scripts/track_builder.gd` 一致）；环外是 AC 原版 `[GRASS]` 表面（抓地 0.6、脏污、颠簸）。
 - 车辆数据从你自己电脑上的 Assetto Corsa 安装读取（`content/cars/<model>/data`，`data.acd` 由 rustyAC 原地解密），**本仓库不包含任何 Kunos / Assetto Corsa 资源**。查找顺序：环境变量 `RUSTYAC_CAR_DATA` → `res://car_data/<model>/data`（已 gitignore，可放自己的副本）→ `AC_ROOT` → Steam 库里的 `steamapps/common/assettocorsa`。
-- 默认车 `ks_toyota_gt86`，可用 `--car=<model>`（引擎参数或 `--` 后的用户参数）或环境变量 `RUSTYAC_CAR` 换车。实测可加载：`ks_toyota_gt86`、`ks_mazda_mx5_nd`、`bmw_z4`、`bmw_m3_e92`、`abarth500`、`ks_porsche_718_cayman_s`、`ferrari_458`。rustyAC 不支持的（四驱、KERS/ERS、后轮转向、strut/axle 悬挂等）会在加载时返回原因。
+- 默认车 `ks_porsche_911_gt3_r_2016`（Porsche 911 GT3 R 2016，500 hp，后驱，序列式变速箱；自动档下 6 秒 0→134 km/h）。可用 `--car=<model>`（引擎参数或 `--` 后的用户参数）或环境变量 `RUSTYAC_CAR` 换车。实测可加载：`ks_toyota_gt86`、`ks_mazda_mx5_nd`、`bmw_z4`、`bmw_m3_e92`、`abarth500`、`ks_porsche_718_cayman_s`、`ferrari_458`。rustyAC 不支持的（四驱、KERS/ERS、后轮转向、strut/axle 悬挂等）会在加载时返回原因。
 
 ## 操作（默认对应神力科莎，可自定义）
 
@@ -28,13 +30,18 @@
 | 升档 / 降档 | Space / Ctrl | A / X | ✕ / □ |
 | 手刹 | —（可绑） | B | ○ |
 | 重置车辆 | R | Back | Share |
+| 切换视角（追尾 / 第一人称） | C | Y | △ |
 
 - 自动离合；变速箱默认自动（与触屏一致），在『键位设置』里关掉后可用升档/降档键手动换档。
+- **油门/刹车/转向都是线性的**：手柄 RT/R2、LT/L2 是模拟扳机，原始值校准后 0..1 直接进 AC 的 `gas`/`brake`（不加 AC 键盘的斜坡，也不加刹车 gamma）；左摇杆 X 线性映射到转向（死区 0.05，gamma 1.0，可在 `user://controls.cfg` 的 `pad_axes` 段改 `steer_deadzone`/`steer_gamma`）。键盘按键是数字量 0/1。
+- **手柄转向辅助**（仿 Advanced Gamepad Assist，默认开，『键位设置』里可关）：扩展里每 3 ms 步用车辆自身状态算——① 随速度收转向 `1/(1+0.030·v)`（静止满舵 1.0，78 km/h 约 0.60，250 km/h 约 0.28）；② 防推头：前轮滑移角超过约 8° 或 `nd_slip>1`（超出峰值抓地）时把转向指令最多收回 55%；③ 甩尾自动反打：后轮滑移角大于前轮时按横摆角速度加反向转向（最多 0.75），松开摇杆也能救车。只对手柄模拟轴生效，触屏/键盘不受影响。
 - 手柄识别：Godot/SDL 标准布局，Xbox 360 与 PS4 用同一套轴/键号；按 GUID 里的 USB 厂商号（Microsoft 0x045e / Sony 0x054c）或名字识别型号，HUD 顶部显示手柄名和当前按键提示；扳机静止值（-1 或 0）连接后自动校准。热插拔会重新识别。
 - **键位设置**（右上角按钮）：8 个动作逐行显示「键盘 | 手柄」，点一行后按新的键盘键或手柄按键；转向/油门/刹车行也可以拨摇杆或按扳机来绑定手柄轴（线性）；Esc 取消；可切自动/手动变速箱、恢复 AC 默认。保存在 `user://controls.cfg`。
 - 触屏按钮仍然可用：左下 ◀ ▶、右下油门、右中刹车（转向在扩展里做速率平滑，松手回正更快）。
 
-HUD：左上速度、物理状态（每帧步数 / 累计步数 / 赛道 / 档位 / 转速），顶部操作提示，右上键位设置。
+- **视角**：默认追尾（相机在车后上方，位置平滑与帧率无关）；按 C / 手柄 Y / △ 切到第一人称——引擎盖机位（车局部坐标 `(0, 1.00, -0.80)`、FOV 72°，能看到车头/雨刮/方向盘和前方路面）。车与相机在同一帧先用同一个插值位姿再算相机，修掉了之前相机比车晚一帧导致的抖动。
+
+HUD：左上速度、物理状态（每帧步数 / 累计步数 / 赛道 / 档位 / 转速），顶部操作提示（含手柄型号、档位模式、辅助开关），右上键位设置。
 
 ## 在电脑上运行
 
@@ -71,9 +78,10 @@ cp target/release/rustyac_bridge.dll ../../addons/rustyac_physics/bin/rustyac_br
 ## 测试
 
 ```bash
-# 扩展冒烟测试：加载车 → 1 秒正好 333 步 → 全油门 6 秒（沥青 78 km/h）→ 刹停
-# → 手柄线性转向 → 同条件草地起步（54 km/h，验证 [GRASS] 表面真的被轮胎读到）→ 每步耗时
+# 扩展冒烟测试：加载车 → 1 秒正好 333 步 → 全油门 6 秒（GT86 沥青 78 km/h，911 GT3 R 134 km/h）
+# → 手柄辅助（134 km/h 满舵被收到 0.34）→ 刹停 → 手柄线性转向 → 草地起步（抓地 0.6）→ 每步耗时
 godot --headless --path . -s tests/test_rustyac.gd -- --car=ks_toyota_gt86
+godot --headless --path . -s tests/test_rustyac.gd -- --car=ks_porsche_911_gt3_r_2016
 
 # 端到端（椭圆地面）：加载真实主场景，纯追踪转向沿椭圆跑 10 秒（全程不出界）
 godot --headless --fixed-fps 60 --path . -s tests/test_scene.gd -- --no-track

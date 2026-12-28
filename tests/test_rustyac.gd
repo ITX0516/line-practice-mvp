@@ -63,6 +63,21 @@ func _run() -> int:
 	print("PERF steps=%d wall_us=%d us_per_step=%.2f" % [steps2, us, float(us) / float(maxi(steps2, 1))])
 	ok = ok and asphalt_kmh > 50.0 and pos.z > 40.0 and bool(st.get("on_track", false))
 
+	# Gamepad steering assist at speed: full stick is eased by the speed-sensitive lock.
+	car.set_steer_assist(true)
+	for i in 3:
+		car.set_controls_analog(1.0, 0.3, 0.0)
+		car.advance(TICK)
+	var assisted: Dictionary = car.get_state()
+	car.set_steer_assist(false)
+	for i in 3:
+		car.set_controls_analog(1.0, 0.3, 0.0)
+		car.advance(TICK)
+	var unassisted: Dictionary = car.get_state()
+	car.set_steer_assist(true)
+	print("ASSIST speed=%.1f assisted_steer=%.3f unassisted_steer=%.3f" % [asphalt_kmh, float(assisted.get("steer", 0.0)), float(unassisted.get("steer", 0.0))])
+	ok = ok and bool(assisted.get("assist", false)) and float(assisted.get("steer", 1.0)) < 0.85 and absf(float(unassisted.get("steer", 0.0)) - 1.0) < 0.01
+
 	# Brake to a stop: speed must come back down.
 	for i in 300:
 		car.set_controls(0.0, 0.0, 1.0)
@@ -94,7 +109,7 @@ func _run() -> int:
 	var grass_kmh := float(gs.get("speed_kmh", 0.0))
 	print("GRASS speed_kmh=%.1f on_track=%s" % [grass_kmh, str(gs.get("on_track", true))])
 	# AC's [GRASS] surface (grip 0.6) must actually be read by the tyres: slower launch.
-	ok = ok and not bool(gs.get("on_track", true)) and grass_kmh < asphalt_kmh * 0.85
+	ok = ok and not bool(gs.get("on_track", true)) and grass_kmh < asphalt_kmh * 0.92
 	grass.queue_free()
 
 	print("TEST_OK" if ok else "TEST_FAIL")

@@ -13,10 +13,11 @@ extends RefCounted
 signal changed
 
 const PATH := "user://controls.cfg"
-const ACTIONS := ["steer_left", "steer_right", "throttle", "brake", "handbrake", "gear_up", "gear_dn", "reset"]
+const ACTIONS := ["steer_left", "steer_right", "throttle", "brake", "handbrake", "gear_up", "gear_dn", "reset", "camera"]
 const LABELS := {
 	"steer_left": "左转", "steer_right": "右转", "throttle": "油门", "brake": "刹车",
 	"handbrake": "手刹", "gear_up": "升档", "gear_dn": "降档", "reset": "重置车辆",
+	"camera": "切换视角",
 }
 const AXIS_NAMES := {
 	JOY_AXIS_LEFT_X: "左摇杆X", JOY_AXIS_LEFT_Y: "左摇杆Y",
@@ -38,7 +39,10 @@ var axes := {}
 var steer_deadzone := 0.05
 var steer_gamma := 1.0
 var auto_gearbox := true
+## Gamepad steering assist: speed-sensitive lock, understeer limit, auto countersteer.
+var pad_assist := true
 var _prev_reset := false
+var _prev_camera := false
 
 func _init() -> void:
 	set_defaults()
@@ -47,15 +51,18 @@ func set_defaults() -> void:
 	keys = {
 		"steer_left": KEY_LEFT, "steer_right": KEY_RIGHT, "throttle": KEY_UP, "brake": KEY_DOWN,
 		"handbrake": KEY_NONE, "gear_up": KEY_SPACE, "gear_dn": KEY_CTRL, "reset": KEY_R,
+		"camera": KEY_C,
 	}
 	buttons = {
 		"steer_left": -1, "steer_right": -1, "throttle": -1, "brake": -1,
 		"handbrake": JOY_BUTTON_B, "gear_up": JOY_BUTTON_A, "gear_dn": JOY_BUTTON_X, "reset": JOY_BUTTON_BACK,
+		"camera": JOY_BUTTON_Y,
 	}
 	axes = {"steer": JOY_AXIS_LEFT_X, "throttle": JOY_AXIS_TRIGGER_RIGHT, "brake": JOY_AXIS_TRIGGER_LEFT}
 	steer_deadzone = 0.05
 	steer_gamma = 1.0
 	auto_gearbox = true
+	pad_assist = true
 
 func load_file() -> void:
 	var cfg := ConfigFile.new()
@@ -69,6 +76,7 @@ func load_file() -> void:
 	steer_deadzone = clampf(float(cfg.get_value("pad_axes", "steer_deadzone", steer_deadzone)), 0.0, 0.5)
 	steer_gamma = clampf(float(cfg.get_value("pad_axes", "steer_gamma", steer_gamma)), 0.3, 4.0)
 	auto_gearbox = bool(cfg.get_value("options", "auto_gearbox", auto_gearbox))
+	pad_assist = bool(cfg.get_value("options", "pad_assist", pad_assist))
 
 func save_file() -> void:
 	var cfg := ConfigFile.new()
@@ -80,6 +88,7 @@ func save_file() -> void:
 	cfg.set_value("pad_axes", "steer_deadzone", steer_deadzone)
 	cfg.set_value("pad_axes", "steer_gamma", steer_gamma)
 	cfg.set_value("options", "auto_gearbox", auto_gearbox)
+	cfg.set_value("options", "pad_assist", pad_assist)
 	cfg.save(PATH)
 	changed.emit()
 
@@ -163,6 +172,7 @@ func poll(pad) -> Dictionary:
 	var gear_up := _key("gear_up")
 	var gear_dn := _key("gear_dn")
 	var reset := _key("reset")
+	var camera := _key("camera")
 	# Pad.
 	if pad != null and pad.has_pad():
 		pad.update()
@@ -199,11 +209,16 @@ func poll(pad) -> Dictionary:
 					gear_dn = true
 				"reset":
 					reset = true
+				"camera":
+					camera = true
 	var reset_edge := reset and not _prev_reset
 	_prev_reset = reset
+	var camera_edge := camera and not _prev_camera
+	_prev_camera = camera
 	return {
 		"steer": clampf(steer, -1.0, 1.0), "throttle": clampf(throttle, 0.0, 1.0), "brake": clampf(brake, 0.0, 1.0),
 		"handbrake": handbrake, "gear_up": gear_up, "gear_dn": gear_dn, "reset": reset_edge, "analog": analog,
+		"camera": camera_edge,
 	}
 
 func _key(action: String) -> bool:
@@ -214,7 +229,8 @@ func _key(action: String) -> bool:
 func hint_text(pad) -> String:
 	if pad != null and pad.has_pad():
 		var gear_txt := "自动档" if auto_gearbox else "手动档：升档 %s / 降档 %s" % [button_text(int(buttons.get("gear_up", -1))), button_text(int(buttons.get("gear_dn", -1)))]
+		var assist_txt := "辅助开" if pad_assist else "辅助关"
 		if pad.family == "ps":
-			return "手柄 %s · 左摇杆转向 · R2 油门 · L2 刹车 · ○ 手刹 · %s" % [pad.pad_name, gear_txt]
-		return "手柄 %s · 左摇杆转向 · RT 油门 · LT 刹车 · B 手刹 · %s" % [pad.pad_name, gear_txt]
-	return "方向键 转向/油门/刹车 · 空格 升档 · Ctrl 降档 · R 重置 · 支持 Xbox 360 / PS4 手柄（键位可自定义）"
+			return "手柄 %s · 左摇杆转向 · R2 油门 · L2 刹车 · ○ 手刹 · %s · %s · △ 视角" % [pad.pad_name, gear_txt, assist_txt]
+		return "手柄 %s · 左摇杆转向 · RT 油门 · LT 刹车 · B 手刹 · %s · %s · Y 视角" % [pad.pad_name, gear_txt, assist_txt]
+	return "方向键 转向/油门/刹车 · 空格/Ctrl 换档 · R 重置 · C 视角 · 支持 Xbox 360 / PS4 手柄（键位可自定义）"

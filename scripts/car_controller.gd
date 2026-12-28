@@ -23,7 +23,7 @@ const STEP_S := 0.003
 const Gamepad := preload("res://scripts/gamepad.gd")
 const Controls := preload("res://scripts/controls.gd")
 
-@export var car_model: String = "ks_toyota_gt86"
+@export var car_model: String = "ks_porsche_911_gt3_r_2016"
 ## Flat-ground spawn (used when no AC track is loaded; the real track gives its own grid slot).
 @export var spawn_position: Vector3 = Vector3(55.0, 0.0, 0.0)
 @export var spawn_yaw: float = PI
@@ -55,6 +55,8 @@ var _brake: float = 0.0
 var _steps_last_tick: int = 0
 var _steps_total: int = 0
 var _file_dialog: FileDialog
+var _camera_edge: bool = false
+var _model_visual: bool = false
 
 func _ready() -> void:
 	_pad = Gamepad.new()
@@ -82,6 +84,8 @@ func _ready() -> void:
 func _apply_controls() -> void:
 	if _physics != null and _physics.has_method("set_auto_gearbox"):
 		_physics.set_auto_gearbox(controls.auto_gearbox)
+	if _physics != null and _physics.has_method("set_steer_assist"):
+		_physics.set_steer_assist(controls.pad_assist)
 
 func _load_track() -> void:
 	var folder := _resolve_track_folder()
@@ -127,6 +131,7 @@ func _load_car() -> bool:
 
 func _physics_process(delta: float) -> void:
 	var c: Dictionary = controls.poll(_pad)
+	_camera_edge = bool(c.get("camera", false))
 	var steer: float = float(c.get("steer", 0.0))
 	var throttle: float = float(c.get("throttle", 0.0))
 	var brake: float = float(c.get("brake", 0.0))
@@ -152,9 +157,11 @@ func _physics_process(delta: float) -> void:
 	_steps_last_tick = int(_physics.advance(delta))
 	_steps_total += _steps_last_tick
 
-func _process(_delta: float) -> void:
+## Called by main.gd at the start of its _process, BEFORE the camera reads the car's
+## transform: pose interpolated between the last two 3 ms physics steps. (Updating the
+## car after the camera had read it left the camera one frame behind the car: jitter.)
+func update_visual() -> void:
 	if _loaded:
-		# Pose interpolated between the last two 3 ms physics steps.
 		global_transform = _physics.sample_transform()
 
 ## Touch controls (steer -1..1, throttle 0..1, brake 0..1).
@@ -180,6 +187,30 @@ func build_track_visual(node: Node) -> int:
 	if not _track_loaded:
 		return 0
 	return int(_physics.build_track_visual(node))
+
+## Real track look: the track's kn5 models (models.ini) with their textures under `node`.
+func build_track_kn5_visual(node: Node) -> int:
+	if not _track_loaded:
+		return 0
+	return int(_physics.build_track_kn5_visual(node))
+
+## Real car look: the car's kn5 model with its textures under `node`.
+func build_car_kn5_visual(node: Node) -> int:
+	if not _loaded:
+		return 0
+	var tris := int(_physics.build_car_kn5_visual(node))
+	_model_visual = tris > 0
+	return tris
+
+## True when the car shows its real kn5 model (not the box stand-in).
+func has_model_visual() -> bool:
+	return _model_visual
+
+## True once on the rising edge of the "切换视角" key / pad button.
+func consume_camera_toggle() -> bool:
+	var e := _camera_edge
+	_camera_edge = false
+	return e
 
 ## True while the car has no AC data yet (HUD shows the "pick data.acd" button).
 func needs_car_data() -> bool:

@@ -39,6 +39,8 @@ use rustyac_physics::track::{Track, TrackGround};
 use rustyac_physics::tyre::{RayCastResult, RayTrackCollisionProvider, SurfaceDef};
 use rustyac_physics::vecmath::{Mat44f, Vec3f};
 
+mod kn5_import;
+
 /// AC's physics step, s (333.33 Hz), as rustyAC's `DT`.
 const DT: f32 = 0.003;
 /// The physics clock advances 3 ms per step.
@@ -161,6 +163,11 @@ struct Sim {
     handbrake: f32,
     shift_up: bool,
     shift_down: bool,
+    /// Analog (pad) steering: the stick value, before the gamepad assist.
+    steer_raw: f32,
+    analog_mode: bool,
+    /// Gamepad steering assist: speed-sensitive lock, understeer limit, auto countersteer.
+    assist: bool,
 }
 
 impl Sim {
@@ -186,7 +193,38 @@ impl Sim {
             handbrake: 0.0,
             shift_up: false,
             shift_down: false,
+            steer_raw: 0.0,
+            analog_mode: false,
+            assist: true,
         }
+    }
+
+    /// Gamepad steering assist, AGA-style, computed from the car's own tyre state every step:
+    /// 1) speed-sensitive lock: full stick is full lock at standstill and less at speed, so
+    ///    the stick keeps resolution in fast corners;
+    /// 2) understeer limit: when the front tyres are past peak slip the command is eased so
+    ///    they can bite again;
+    /// 3) oversteer: when the rear tyres slide more than the front, opposite lock is added
+    ///    in proportion to the yaw rate, so a slide can be caught with the stick centred.
+    fn assist_steer(&self) -> f32 {
+        let chassis = &self.car.car;
+        let raw = self.steer_raw.clamp(-1.0, 1.0);
+        let v = chassis.speed.max(0.0);
+        let speed_factor = (1.0 / (1.0 + v * 0.030)).clamp(0.28, 1.0);
+        let mut s = raw * speed_factor;
+        let front_slip = chassis.tyres[0].status.slip_angle_rad.abs().max(chassis.tyres[1].status.slip_angle_rad.abs());
+        let front_nd = chassis.tyres[0].status.nd_slip.abs().max(chassis.tyres[1].status.nd_slip.abs());
+        let under = ((front_slip - 0.14) * 4.0).max((front_nd - 1.0) * 1.5).clamp(0.0, 1.0);
+        s *= 1.0 - 0.55 * under;
+        let rear_slip = chassis.tyres[2].status.slip_angle_rad.abs().max(chassis.tyres[3].status.slip_angle_rad.abs());
+        let r_y = chassis.core.get_local_angular_velocity(chassis.body).y;
+        let oversteer = (rear_slip - front_slip - 0.03).max(0.0);
+        if oversteer > 0.0 && v > 3.0 {
+            let gate = (oversteer / 0.06).clamp(0.0, 1.0);
+            let counter = -r_y.signum() * ((r_y.abs() * 0.30 + oversteer * 2.2) * gate).clamp(0.0, 0.75);
+            s = (s + counter).clamp(-1.0, 1.0);
+        }
+        s.clamp(-1.0, 1.0)
     }
 
     /// Reads the rigid body's pose in Godot space.
@@ -264,14 +302,19 @@ impl Sim {
         self.accumulator += delta.clamp(0.0, MAX_FRAME_DELTA);
         let mut ran = 0u32;
         while self.accumulator >= DT as f64 && ran < MAX_STEPS_PER_FRAME {
-            // Steering: ramps toward the target like AC's keyboard device; centers faster.
-            let rate = if self.steer_target.abs() < self.steer.abs() { STEER_RETURN_SPEED } else { STEER_SPEED };
-            let step = rate * DT;
-            self.steer = if self.steer < self.steer_target {
-                (self.steer + step).min(self.steer_target)
+            if self.analog_mode {
+                // Pad stick: linear, or through the gamepad assist.
+                self.steer = if self.assist { self.assist_steer() } else { self.steer_raw };
             } else {
-                (self.steer - step).max(self.steer_target)
-            };
+                // Touch/keyboard: ramps toward the target like AC's keyboard device; centers faster.
+                let rate = if self.steer_target.abs() < self.steer.abs() { STEER_RETURN_SPEED } else { STEER_SPEED };
+                let step = rate * DT;
+                self.steer = if self.steer < self.steer_target {
+                    (self.steer + step).min(self.steer_target)
+                } else {
+                    (self.steer - step).max(self.steer_target)
+                };
+            }
             let (gas, brake, steer, handbrake, up, down) = (self.gas, self.brake, self.steer, self.handbrake, self.shift_up, self.shift_down);
             self.step_with(gas, brake, steer, handbrake, up, down, 1.0);
             self.accumulator -= DT as f64;
@@ -338,6 +381,9 @@ struct RustyACCar {
     sim: Option<Sim>,
     /// The loaded AC track (physics meshes, surfaces, walls); `None`: flat oval ground.
     track: Option<Arc<Track>>,
+    /// The AC track folder (for its visual kn5 models) and the car folder (for the car kn5).
+    track_folder: Option<PathBuf>,
+    car_folder: Option<PathBuf>,
 }
 
 #[godot_api]
@@ -352,6 +398,7 @@ impl RustyACCar {
         match rustyac_physics::track::load_track(Path::new(&folder_s), &layout_s) {
             Ok((track, _report)) => {
                 self.track = Some(Arc::new(track));
+                self.track_folder = Some(Path::new(&folder_s).to_path_buf());
                 GString::new()
             }
             Err(e) => GString::from(format!("rustyAC track: {e}").as_str()),
@@ -486,6 +533,78 @@ impl RustyACCar {
         total_tris
     }
 
+    /// Imports the track's real visual models (the kn5 files listed in the track's
+    /// `models.ini`) under `parent`, with their textures. Returns the number of triangles,
+    /// or -1 when no track folder is known.
+    #[func]
+    fn build_track_kn5_visual(&mut self, mut parent: Gd<Node>) -> i64 {
+        let Some(folder) = self.track_folder.clone() else { return -1 };
+        let text = std::fs::read_to_string(folder.join("models.ini")).unwrap_or_default();
+        let mut files: Vec<String> = Vec::new();
+        let mut in_model = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                in_model = line.to_ascii_uppercase().starts_with("[MODEL");
+            } else if in_model {
+                if let Some(rest) = line.strip_prefix("FILE=") {
+                    let name = rest.trim().trim_matches('"').to_string();
+                    if !name.is_empty() {
+                        files.push(name);
+                    }
+                }
+            }
+        }
+        if files.is_empty() {
+            if let Ok(rd) = std::fs::read_dir(&folder) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.to_ascii_lowercase().ends_with(".kn5") {
+                        files.push(name);
+                    }
+                }
+                files.sort();
+            }
+        }
+        let mut stats = kn5_import::ImportStats::default();
+        for file in &files {
+            let path = folder.join(file);
+            let base = format!("Track_{}", file.trim_end_matches(".kn5"));
+            if let Err(e) = kn5_import::import_kn5(&mut parent, &path, &base, CullMode::DISABLED, &mut stats) {
+                godot_warn!("kn5 {file}: {e}");
+            }
+        }
+        godot_print!("track visual (kn5): {} files, {} tris, {} materials, {} textures", files.len(), stats.tris, stats.materials, stats.textures);
+        stats.tris
+    }
+
+    /// Imports the car's real visual model (the main `*.kn5` in the car folder, not
+    /// `collider.kn5` and not a LOD) under `parent`, with its textures. Returns the number
+    /// of triangles, or -1 when no car folder is known.
+    #[func]
+    fn build_car_kn5_visual(&mut self, mut parent: Gd<Node>) -> i64 {
+        let Some(folder) = self.car_folder.clone() else { return -1 };
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&folder) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".kn5") && lower != "collider.kn5" && !lower.contains("_lod_") {
+                    candidates.push(e.path());
+                }
+            }
+        }
+        candidates.sort();
+        let Some(path) = candidates.first() else { return -1 };
+        let mut stats = kn5_import::ImportStats::default();
+        if let Err(e) = kn5_import::import_kn5(&mut parent, path, "Car", CullMode::BACK, &mut stats) {
+            godot_warn!("car kn5: {e}");
+            return -1;
+        }
+        godot_print!("car visual (kn5): {} tris, {} materials, {} textures", stats.tris, stats.materials, stats.textures);
+        stats.tris
+    }
+
     /// Loads an Assetto Corsa car data folder. With a track loaded the car drives on the
     /// track (ground, walls, spawn); otherwise on the flat oval ground (`radius_x`,
     /// `radius_z`, `half_width`: the asphalt ring in m, same ellipse as
@@ -493,6 +612,7 @@ impl RustyACCar {
     #[func]
     fn load_car(&mut self, data_path: GString, radius_x: f32, radius_z: f32, half_width: f32) -> GString {
         let path = data_path.to_string();
+        self.car_folder = Path::new(&path).parent().map(|p| p.to_path_buf());
         let env = ChassisEnvironment::default();
         let device = ScriptedDevice::default();
         let oval = OvalGround { radius_x, radius_z, half_width };
@@ -539,6 +659,7 @@ impl RustyACCar {
     #[func]
     fn set_controls(&mut self, steer: f32, gas: f32, brake: f32) {
         let Some(sim) = self.sim.as_mut() else { return };
+        sim.analog_mode = false;
         sim.steer_target = steer.clamp(-1.0, 1.0);
         sim.gas = gas.clamp(0.0, 1.0);
         sim.brake = brake.clamp(0.0, 1.0);
@@ -550,7 +671,9 @@ impl RustyACCar {
     fn set_controls_analog(&mut self, steer: f32, gas: f32, brake: f32) {
         let Some(sim) = self.sim.as_mut() else { return };
         let s = steer.clamp(-1.0, 1.0);
+        sim.analog_mode = true;
         sim.steer_target = s;
+        sim.steer_raw = s;
         sim.steer = s;
         sim.gas = gas.clamp(0.0, 1.0);
         sim.brake = brake.clamp(0.0, 1.0);
@@ -578,6 +701,14 @@ impl RustyACCar {
     fn set_auto_gearbox(&mut self, enabled: bool) {
         if let Some(sim) = self.sim.as_mut() {
             sim.car.car.auto_shifter.is_active = enabled;
+        }
+    }
+
+    /// Gamepad steering assist (speed-sensitive lock, understeer limit, auto countersteer).
+    #[func]
+    fn set_steer_assist(&mut self, enabled: bool) {
+        if let Some(sim) = self.sim.as_mut() {
+            sim.assist = enabled;
         }
     }
 
@@ -616,6 +747,8 @@ impl RustyACCar {
         d.set("position", sim.curr_pos);
         d.set("velocity", ac_to_godot_pos(chassis.core.get_velocity(chassis.body)));
         d.set("steer", sim.steer as f64);
+        d.set("steer_raw", sim.steer_raw as f64);
+        d.set("assist", sim.assist && sim.analog_mode);
         d.set("has_telemetry", page.is_some());
         let on_track = match sim.ground {
             Some(oval) => {

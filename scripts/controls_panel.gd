@@ -8,6 +8,7 @@ var _controls
 var _capture := ""
 var _rows := {}
 var _gear_check: CheckBox
+var _assist_check: CheckBox
 var _title: Label
 
 func setup(controls) -> void:
@@ -44,6 +45,11 @@ func _build() -> void:
 	_gear_check.focus_mode = Control.FOCUS_NONE
 	_gear_check.toggled.connect(_on_gear_toggled)
 	v.add_child(_gear_check)
+	_assist_check = CheckBox.new()
+	_assist_check.text = "手柄转向辅助（随速度收转向 + 防推头 + 甩尾自动反打）"
+	_assist_check.focus_mode = Control.FOCUS_NONE
+	_assist_check.toggled.connect(_on_assist_toggled)
+	v.add_child(_assist_check)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 12)
 	var reset_btn := Button.new()
@@ -70,6 +76,8 @@ func _refresh() -> void:
 			btn.text = _controls.binding_text(a)
 	if _gear_check:
 		_gear_check.set_pressed_no_signal(_controls.auto_gearbox)
+	if _assist_check:
+		_assist_check.set_pressed_no_signal(_controls.pad_assist)
 
 func _on_row_pressed(action: String) -> void:
 	_capture = action
@@ -77,6 +85,11 @@ func _on_row_pressed(action: String) -> void:
 
 func _on_gear_toggled(on: bool) -> void:
 	_controls.auto_gearbox = on
+	_controls.save_file()
+	_refresh()
+
+func _on_assist_toggled(on: bool) -> void:
+	_controls.pad_assist = on
 	_controls.save_file()
 	_refresh()
 

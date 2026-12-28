@@ -37,9 +37,12 @@ func _initialize() -> void:
 	ok = ok and G.family_of("DualSense Wireless Controller", "") == "ps"
 	ok = ok and G.family_of("Some Generic Pad", "") == "pad"
 
-	# No pad connected: neutral device, no errors.
+	# No pad connected: neutral device, no errors (skipped when a real pad is plugged in).
 	var pad = G.new()
-	ok = ok and not pad.has_pad() and pad.axis(0) == 0.0 and not pad.pressed(0)
+	if Input.get_connected_joypads().is_empty():
+		ok = ok and not pad.has_pad() and pad.axis(0) == 0.0 and not pad.pressed(0)
+	else:
+		ok = ok and pad.has_pad()
 
 	# Controls: AC defaults (arrows, Space/Ctrl; pad left stick, RT/LT, A/X, B, Back).
 	var c = C.new()

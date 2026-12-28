@@ -1,6 +1,11 @@
 extends Node3D
+## Scene glue: HUD, rebinding panel, track/car visuals, chase and first-person cameras.
+## Physics stays in the RustyACCar extension (see scripts/car_controller.gd).
 
 const ControlsPanel := preload("res://scripts/controls_panel.gd")
+## First-person eye in the car's local frame (Godot: -Z forward, +X right): a hood camera
+## just above the bonnet at the windshield base, looking over the front of the car.
+@export var eye: Vector3 = Vector3(0.0, 1.00, -0.80)
 
 @onready var car: Node3D = $Car
 @onready var camera: Camera3D = $Camera3D
@@ -12,6 +17,8 @@ const ControlsPanel := preload("res://scripts/controls_panel.gd")
 
 var _keys_btn: Button
 var _panel
+var _first_person: bool = false
+var _car_model_visual: bool = false
 
 func _ready() -> void:
 	if hud.has_signal("controls_changed"):
@@ -21,6 +28,7 @@ func _ready() -> void:
 		pick_btn.pressed.connect(_on_pick_data)
 	_setup_controls_ui()
 	_setup_track()
+	_setup_car_visual()
 
 ## "键位设置" button (top right) and the rebinding panel it toggles.
 func _setup_controls_ui() -> void:
@@ -44,8 +52,8 @@ func _setup_controls_ui() -> void:
 	_panel.anchor_bottom = 0.5
 	_panel.offset_left = -370.0
 	_panel.offset_right = 370.0
-	_panel.offset_top = -290.0
-	_panel.offset_bottom = 290.0
+	_panel.offset_top = -300.0
+	_panel.offset_bottom = 300.0
 	root.add_child(_panel)
 	_panel.setup(car.controls)
 
@@ -54,14 +62,43 @@ func _toggle_panel() -> void:
 	if not _panel.visible:
 		_panel.cancel_capture()
 
-## With a real AC track loaded, replace the procedural box oval with the track's own meshes.
+## Track visuals: with an AC track loaded, the real kn5 models + textures on desktop
+## (coloured physics meshes on mobile / if kn5 import fails); otherwise the box oval stays.
 func _setup_track() -> void:
 	camera.far = 9000.0
-	if car and car.has_method("has_track") and car.has_track():
-		for child in track_node.get_children():
-			child.queue_free()
-		var tris: int = car.build_track_visual(track_node)
-		print("track visual: ", tris, " tris, ", track_node.get_child_count(), " surfaces")
+	if not (car and car.has_method("has_track") and car.has_track()):
+		return
+	for child in track_node.get_children():
+		child.queue_free()
+	var tris := 0
+	var t0 := Time.get_ticks_msec()
+	if not OS.has_feature("mobile"):
+		tris = int(car.build_track_kn5_visual(track_node))
+	if tris > 0:
+		print("track visual: kn5 %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
+	else:
+		tris = int(car.build_track_visual(track_node))
+		print("track visual: physics meshes %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
+
+## Car visuals: the car's real kn5 model on desktop; the box stand-in otherwise.
+func _setup_car_visual() -> void:
+	var visual: Node3D = car.get_node_or_null("Visual")
+	if visual == null or OS.has_feature("mobile"):
+		return
+	var t0 := Time.get_ticks_msec()
+	# Import into a fresh child first, so the boxes stay if the kn5 cannot be read.
+	var model := Node3D.new()
+	model.name = "Model"
+	var tris := int(car.build_car_kn5_visual(model))
+	if tris > 0:
+		visual.add_child(model)
+		for child in visual.get_children():
+			if child != model:
+				child.queue_free()
+		_car_model_visual = true
+		print("car visual: kn5 %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
+	else:
+		model.free()
 
 func _on_controls(steer: float, throttle: float, brake: float) -> void:
 	if car and car.has_method("set_controls"):
@@ -71,12 +108,34 @@ func _on_pick_data() -> void:
 	if car and car.has_method("pick_car_data"):
 		car.pick_car_data()
 
-func _process(_delta: float) -> void:
-	if car and camera:
+func _update_camera(delta: float) -> void:
+	var xf: Transform3D = car.global_transform
+	var visual: Node3D = car.get_node_or_null("Visual")
+	if _first_person:
+		# Cockpit view: camera at the driver's eye, fixed to the car (interpolated pose).
+		camera.global_transform = Transform3D(xf.basis.orthonormalized(), xf * eye)
+		camera.fov = 72.0
+		if visual:
+			# The box stand-in would block the view; the kn5 model shows its own cockpit.
+			visual.visible = _car_model_visual
+	else:
+		if visual:
+			visual.visible = true
 		# Chase camera behind the car (Godot forward is -Z, so +Z is behind).
-		var target := car.global_position + car.global_transform.basis * Vector3(0, 8, 12)
-		camera.global_position = camera.global_position.lerp(target, 0.08)
-		camera.look_at(car.global_position + Vector3(0, 1, 0), Vector3.UP)
+		var target := xf.origin + xf.basis * Vector3(0, 8, 12)
+		# Frame-rate independent smoothing (same feel at 60 / 120 / 144 Hz).
+		camera.global_position = camera.global_position.lerp(target, 1.0 - exp(-5.0 * delta))
+		camera.look_at(xf.origin + Vector3(0, 1, 0), Vector3.UP)
+		camera.fov = 60.0
+
+func _process(delta: float) -> void:
+	if car and camera:
+		# Fresh interpolated car pose first, so the camera and the car model agree this frame.
+		if car.has_method("update_visual"):
+			car.update_visual()
+		if car.has_method("consume_camera_toggle") and car.consume_camera_toggle():
+			_first_person = not _first_person
+		_update_camera(delta)
 	if car and hud and hud.has_method("set_speed_kmh"):
 		hud.set_speed_kmh(car.get_speed_kmh())
 	if car and physics_note and car.has_method("get_hud_text"):
