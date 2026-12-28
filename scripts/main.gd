@@ -4,6 +4,7 @@ extends Node3D
 
 const ControlsPanel := preload("res://scripts/controls_panel.gd")
 const EngineAudio := preload("res://scripts/engine_audio.gd")
+const DrivingHud := preload("res://scripts/driving_hud.gd")
 ## First-person eye in the car's local frame (Godot: -Z forward, +X right): a hood camera
 ## just above the bonnet at the windshield base, looking over the front of the car.
 @export var eye: Vector3 = Vector3(0.0, 1.00, -0.80)
@@ -17,8 +18,10 @@ const EngineAudio := preload("res://scripts/engine_audio.gd")
 @onready var track_node: Node3D = $Track
 
 var _keys_btn: Button
+var _menu_btn: Button
 var _panel
 var _audio
+var _hud_draw
 var _first_person: bool = false
 var _car_model_visual: bool = false
 
@@ -35,6 +38,11 @@ func _ready() -> void:
 	_audio = EngineAudio.new()
 	_audio.cylinders = 6
 	add_child(_audio)
+	# AC-style driving HUD (rpm / gear / speed / fuel / lap time / pedal bars) over the view.
+	_hud_draw = DrivingHud.new()
+	var hud_root: Control = hud.get_node("Root")
+	hud_root.add_child(_hud_draw)
+	hud_root.move_child(_hud_draw, 0)
 
 ## "键位设置" button (top right) and the rebinding panel it toggles.
 func _setup_controls_ui() -> void:
@@ -50,6 +58,18 @@ func _setup_controls_ui() -> void:
 	_keys_btn.focus_mode = Control.FOCUS_NONE
 	root.add_child(_keys_btn)
 	_keys_btn.pressed.connect(_toggle_panel)
+	# Back to the main menu (Esc works too).
+	_menu_btn = Button.new()
+	_menu_btn.text = "主菜单"
+	_menu_btn.anchor_left = 1.0
+	_menu_btn.anchor_right = 1.0
+	_menu_btn.offset_left = -330.0
+	_menu_btn.offset_right = -180.0
+	_menu_btn.offset_top = 16.0
+	_menu_btn.offset_bottom = 58.0
+	_menu_btn.focus_mode = Control.FOCUS_NONE
+	root.add_child(_menu_btn)
+	_menu_btn.pressed.connect(_back_to_menu)
 	_panel = ControlsPanel.new()
 	_panel.visible = false
 	_panel.anchor_left = 0.5
@@ -62,6 +82,15 @@ func _setup_controls_ui() -> void:
 	_panel.offset_bottom = 345.0
 	root.add_child(_panel)
 	_panel.setup(car.controls)
+
+func _back_to_menu() -> void:
+	get_tree().change_scene_to_file("res://scenes/menu.tscn")
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		if _panel != null and _panel.visible:
+			return
+		_back_to_menu()
 
 func _toggle_panel() -> void:
 	_panel.visible = not _panel.visible
@@ -152,7 +181,10 @@ func _process(delta: float) -> void:
 		var hint: String = car.get_hint_text()
 		if hint_label.text != hint:
 			hint_label.text = hint
-	if _audio and car and car.has_method("get_state"):
+	if car and car.has_method("get_state"):
 		var st: Dictionary = car.get_state()
 		if not st.is_empty():
-			_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)))
+			if _audio:
+				_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)))
+			if _hud_draw:
+				_hud_draw.set_state(st)

@@ -19,6 +19,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The editor rewrites export_presets.cfg and can switch the preset to a gradle build,
+      # which crashed at startup on the phone ("Unable to setup the Godot engine"); keep the
+      # prebuilt-template (non-gradle) export that CI is set up for.
+      - name: Force non-gradle export preset
+        run: |
+          sed -i 's/^gradle_build\/use_gradle_build=true/gradle_build\/use_gradle_build=false/' export_presets.cfg
+          grep -n "use_gradle_build" export_presets.cfg
+
       # ---- Rust bridge for Android arm64 ------------------------------------------------
       - name: Rust 1.97.0 + aarch64-linux-android
         run: |

@@ -18,6 +18,17 @@
 - 车辆数据从你自己电脑上的 Assetto Corsa 安装读取（`content/cars/<model>/data`，`data.acd` 由 rustyAC 原地解密），**本仓库不包含任何 Kunos / Assetto Corsa 资源**。查找顺序：环境变量 `RUSTYAC_CAR_DATA` → `res://car_data/<model>/data`（已 gitignore，可放自己的副本）→ `AC_ROOT` → Steam 库里的 `steamapps/common/assettocorsa`。
 - 默认车 `ks_porsche_911_gt3_r_2016`（Porsche 911 GT3 R 2016，500 hp，后驱，序列式变速箱；自动档下 6 秒 0→134 km/h）。可用 `--car=<model>`（引擎参数或 `--` 后的用户参数）或环境变量 `RUSTYAC_CAR` 换车。实测可加载：`ks_toyota_gt86`、`ks_mazda_mx5_nd`、`bmw_z4`、`bmw_m3_e92`、`abarth500`、`ks_porsche_718_cayman_s`、`ferrari_458`。rustyAC 不支持的（四驱、KERS/ERS、后轮转向、strut/axle 悬挂等）会在加载时返回原因。
 
+## 主界面与难度
+
+- 启动进入主界面（`scenes/menu.tscn`）：难度、车辆（本机 AC 安装里可用的车，默认 Porsche 911 GT3 R 2016）、赛道（Spa 真实赛道 / 椭圆练习场）、开始练习、键位与转向设置、退出；底部显示手柄和 AC 安装状态。游戏里按 Esc 或右上「主菜单」返回。
+- 难度预设（对应 AC 的难度档）：
+  - **娱乐玩家**（默认）：自动档 + 手柄转向辅助 + ABS/TC 强制开 + 稳定控制 100%；
+  - **中级车手**：自动档 + 手柄辅助 + 车辆原厂 ABS/TC + 稳定控制 50%；
+  - **职业难度**：手动档（A/X 或 Space/Ctrl 换档）、无辅助、ABS/TC/稳定控制全关。
+  辅助通过 rustyAC 的 `AidsBase::apply_driving_assists`（AC `assists.ini` 的同一逻辑）下发。
+- **重置车辆（R / Back）现在会修车**：重置时清零车身/悬挂损伤、重置发动机，并复用 `force_position` 对变速箱、刹车、轮胎（含平斑）的重置，撞坏后按重置就是一台完好车。
+- **驾驶 HUD**（`scripts/driving_hud.gd`，AC 风格底部条 + 踏板示图）：燃油条与升数、转速条（带红线区）、大号档位、速度、单圈计时（当前 / 上圈 / 最佳，来自赛道计时线 `transponder`）、ABS/TC 灯；右侧小框是油门（蓝）/ 刹车（红）/ 手刹（灰）竖向踏板条和顶部绿色指示灯。
+
 ## 操作（默认对应神力科莎，可自定义）
 
 默认键位照搬 AC 的 `cfg/controls.ini` 与它的 X360 手柄设备，键盘是数字输入，**手柄摇杆/扳机是线性的**（线性油门、线性刹车、线性转向）：
@@ -98,6 +109,9 @@ godot --headless --path . -s tests/test_gamepad.gd
 ```
 
 ## 安卓（GitHub Actions 打包）
+
+> v0.3.0 的 APK 在手机上启动报 “Unable to setup the Godot engine! Aborting...”：编辑器打开工程后把 `export_presets.cfg` 改成了 `use_gradle_build=true`，CI 里的 gradle 构建产物启动失败。v0.4.0 起预设改回非 gradle 的预编译模板导出，CI 在导出前也会强制把 `use_gradle_build` 改成 `false`，避免编辑器再改坏。
+
 
 本机不需要装 Android SDK/NDK，打包全在 GitHub Actions 里做（`.github/workflows/android.yml`）：
 

@@ -19,6 +19,8 @@ const LABELS := {
 	"handbrake": "手刹", "gear_up": "升档", "gear_dn": "降档", "reset": "重置车辆",
 	"camera": "切换视角",
 }
+## AC's difficulty presets (main menu 难度): 娱乐玩家 / 中级车手 / 职业难度.
+const DIFFICULTY_NAMES := ["娱乐玩家", "中级车手", "职业难度"]
 const AXIS_NAMES := {
 	JOY_AXIS_LEFT_X: "左摇杆X", JOY_AXIS_LEFT_Y: "左摇杆Y",
 	JOY_AXIS_RIGHT_X: "右摇杆X", JOY_AXIS_RIGHT_Y: "右摇杆Y",
@@ -47,6 +49,8 @@ var vibration := 0.8
 var auto_gearbox := true
 ## Gamepad steering assist: speed-sensitive lock, understeer limit, auto countersteer.
 var pad_assist := true
+## 0 娱乐玩家 (all aids on), 1 中级车手 (factory aids), 2 职业难度 (no aids, manual).
+var difficulty := 0
 var _prev_reset := false
 var _prev_camera := false
 var _steer_ramped := 0.0
@@ -75,6 +79,35 @@ func set_defaults() -> void:
 	vibration = 0.8
 	auto_gearbox = true
 	pad_assist = true
+	difficulty = 0
+
+## Applies a difficulty preset (does not save; call save_file() after).
+func apply_difficulty(index: int) -> void:
+	difficulty = clampi(index, 0, DIFFICULTY_NAMES.size() - 1)
+	match difficulty:
+		0:  # 娱乐玩家: automatic gearbox, full driving aids, gamepad assist
+			auto_gearbox = true
+			pad_assist = true
+		1:  # 中级车手: automatic gearbox, the car's factory aids, gamepad assist
+			auto_gearbox = true
+			pad_assist = true
+		_:  # 职业难度: manual gearbox, no aids, no gamepad assist
+			auto_gearbox = false
+			pad_assist = false
+
+## AC's `assists.ini [ASSISTS]` values for the bridge: [abs, tc, stability_percent].
+## abs / tc: 0 off, 1 factory, 2 on.
+func driving_assists() -> Array:
+	match difficulty:
+		0:
+			return [2, 2, 100.0]
+		1:
+			return [1, 1, 50.0]
+		_:
+			return [0, 0, 0.0]
+
+func difficulty_name() -> String:
+	return DIFFICULTY_NAMES[clampi(difficulty, 0, DIFFICULTY_NAMES.size() - 1)]
 
 func load_file() -> void:
 	var cfg := ConfigFile.new()
@@ -93,6 +126,7 @@ func load_file() -> void:
 	vibration = clampf(float(cfg.get_value("pad_axes", "vibration", vibration)), 0.0, 1.0)
 	auto_gearbox = bool(cfg.get_value("options", "auto_gearbox", auto_gearbox))
 	pad_assist = bool(cfg.get_value("options", "pad_assist", pad_assist))
+	difficulty = clampi(int(cfg.get_value("options", "difficulty", difficulty)), 0, DIFFICULTY_NAMES.size() - 1)
 
 func save_file() -> void:
 	var cfg := ConfigFile.new()
@@ -109,6 +143,7 @@ func save_file() -> void:
 	cfg.set_value("pad_axes", "vibration", vibration)
 	cfg.set_value("options", "auto_gearbox", auto_gearbox)
 	cfg.set_value("options", "pad_assist", pad_assist)
+	cfg.set_value("options", "difficulty", difficulty)
 	cfg.save(PATH)
 	changed.emit()
 

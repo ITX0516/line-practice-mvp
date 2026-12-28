@@ -257,6 +257,13 @@ impl Sim {
         let tail = Vec3f::new(-forward_ac.x, 0.0, -forward_ac.z);
         self.car.car.force_rotation(&tail);
         self.car.car.force_position(&godot_to_ac_pos(godot_pos));
+        // A reset repairs the car like a pit-stop repair: body and suspension damage, engine
+        // (force_position already reset the drivetrain, brakes and tyres, flat spots included).
+        self.car.car.set_damage_level(0.0);
+        self.car.car.reset_suspension_damage_level();
+        if let Some(drivetrain) = self.car.car.drivetrain.as_mut() {
+            drivetrain.engine_mut().reset();
+        }
         let _ = self.car.car.session_start();
         self.car.car.reset_collisions_for_new_session();
         self.accumulator = 0.0;
@@ -727,6 +734,18 @@ impl RustyACCar {
         }
     }
 
+    /// AC's driving aids (`assists.ini [ASSISTS]`): `abs` / `tc` 0 = off, 1 = factory (as
+    /// the car's electronics.ini says), 2 = on; `stability_percent` 0..100. Used by the
+    /// difficulty presets (娱乐玩家 / 中级车手 / 职业难度).
+    #[func]
+    fn set_driving_assists(&mut self, abs: i32, tc: i32, stability_percent: f32) {
+        if let Some(sim) = self.sim.as_mut() {
+            if let Some(aids) = sim.car.car.aids.as_mut() {
+                aids.base_mut().apply_driving_assists(abs, tc, stability_percent);
+            }
+        }
+    }
+
     /// Gamepad steering assist (speed-sensitive lock, understeer limit, auto countersteer).
     #[func]
     fn set_steer_assist(&mut self, enabled: bool) {
@@ -777,6 +796,27 @@ impl RustyACCar {
         // Largest tyre slip over peak grip (1.0 = at the grip peak): for vibration / HUD.
         let slip = chassis.tyres.iter().map(|t| t.status.nd_slip.abs()).fold(0.0f32, f32::max);
         d.set("slip", slip as f64);
+        d.set("handbrake", sim.handbrake as f64);
+        // Pedal app inputs: clutch pedal position (1 = pedal up), and a force-feedback proxy:
+        // the front tyres' lateral force (what a wheel's FFB would carry), 1.0 = 6000 N.
+        d.set("clutch", f32::from_bits(word("clutch")) as f64);
+        let ff = (chassis.tyres[0].status.fy.abs() + chassis.tyres[1].status.fy.abs()) / 6000.0;
+        d.set("ff", ff.min(1.0) as f64);
+        d.set("ff_raw", ff as f64);
+        // Engine redline (limiter rpm) and the driver aids' activity from the physics page.
+        let max_rpm = chassis.drivetrain.as_ref().map_or(8000, |d| d.engine().get_limiter_rpm());
+        d.set("max_rpm", max_rpm as i64);
+        d.set("abs", f32::from_bits(word("abs")) as f64);
+        d.set("tc", f32::from_bits(word("tc")) as f64);
+        // Lap timing (track timing lines) and fuel.
+        let tp = &chassis.transponder;
+        d.set("lap_time_ms", tp.t as i64);
+        d.set("last_lap_ms", tp.last_lap as i64);
+        d.set("best_lap_ms", tp.best_lap as i64);
+        d.set("lap_count", tp.lap_count as i64);
+        d.set("last_lap_valid", tp.was_last_lap_valid);
+        d.set("fuel", chassis.fuel);
+        d.set("fuel_capacity", chassis.requested_fuel as f64);
         d.set("has_telemetry", page.is_some());
         let on_track = match sim.ground {
             Some(oval) => {

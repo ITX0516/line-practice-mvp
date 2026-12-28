@@ -63,6 +63,15 @@ func _ready() -> void:
 	controls = Controls.new()
 	controls.load_file()
 	controls.changed.connect(_apply_controls)
+	# Choices from the main menu (autoload "Game"), when present.
+	if Engine.has_singleton("Game") or get_node_or_null("/root/Game") != null:
+		var game := get_node_or_null("/root/Game")
+		if game.car_model != "":
+			car_model = game.car_model
+		if game.track_mode == "oval":
+			use_track = false
+		if game.difficulty >= 0 and game.difficulty != controls.difficulty:
+			controls.apply_difficulty(game.difficulty)
 	_spawn_pos = spawn_position
 	_spawn_yaw = spawn_yaw
 	_physics = get_node_or_null("Physics")
@@ -89,6 +98,9 @@ func _apply_controls() -> void:
 	if _physics != null and _physics.has_method("set_steer_sensitivity"):
 		# AC's 转向灵敏度 31 % -> k = 0.031: full stick at speed v gives 1/(1 + v*k) of lock.
 		_physics.set_steer_sensitivity(controls.steer_sensitivity * 0.10)
+	if _physics != null and _physics.has_method("set_driving_assists"):
+		var aids: Array = controls.driving_assists()
+		_physics.set_driving_assists(int(aids[0]), int(aids[1]), float(aids[2]))
 
 func _load_track() -> void:
 	var folder := _resolve_track_folder()
