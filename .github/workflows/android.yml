@@ -49,8 +49,11 @@ jobs:
           export AR_aarch64_linux_android="$TC/llvm-ar"
           cd native/rustyac_bridge
           cargo build --release --target aarch64-linux-android
+          # Android GDExtension libraries must be named lib*.so: the exporter skips any
+          # other name AND then packs no game files at all (empty assets -> the APK aborts
+          # on the phone with "Unable to setup the Godot engine!").
           cp target/aarch64-linux-android/release/librustyac_bridge.so \
-             ../../addons/rustyac_physics/bin/rustyac_bridge.android.arm64.so
+             ../../addons/rustyac_physics/bin/librustyac_bridge.android.arm64.so
           ls -la ../../addons/rustyac_physics/bin/
 
       # ---- Godot 4.8 + export templates -----------------------------------------------
@@ -97,6 +100,20 @@ jobs:
           mkdir -p build
           "$GODOT" --headless --path . --export-debug "Android" build/line-practice-mvp.apk
           ls -la build
+          # The export can "succeed" with an empty assets folder: fail loudly if the game,
+          # the bundled data or the Rust extension is missing from the APK.
+          python3 - <<'EOF'
+          import sys, zipfile
+          z = zipfile.ZipFile("build/line-practice-mvp.apk")
+          names = z.namelist()
+          need = ["assets/project.binary", "lib/arm64-v8a/librustyac_bridge.android.arm64.so", "assets/track_data/spa_pack.zip"]
+          need += ["assets/car_data/ks_porsche_911_gt3_r_2016/data.acd"]
+          missing = [n for n in need if n not in names]
+          scripts = [n for n in names if n.startswith("assets/scripts/")]
+          print("APK entries:", len(names), "scripts:", len(scripts), "missing:", missing)
+          if missing or not scripts:
+              sys.exit("APK is incomplete")
+          EOF
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
