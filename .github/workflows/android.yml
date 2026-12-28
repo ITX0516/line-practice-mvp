@@ -25,7 +25,9 @@ jobs:
       - name: Force non-gradle export preset
         run: |
           sed -i 's/^gradle_build\/use_gradle_build=true/gradle_build\/use_gradle_build=false/' export_presets.cfg
-          grep -n "use_gradle_build" export_presets.cfg
+          # bundled car data (car_data/<model>/data.acd) are non-resource files: keep them in the PCK
+          grep -q '^include_filter="car_data' export_presets.cfg || sed -i 's|^include_filter=""|include_filter="car_data/*, *.acd"|' export_presets.cfg
+          grep -n "use_gradle_build\|include_filter" export_presets.cfg
 
       # ---- Rust bridge for Android arm64 ------------------------------------------------
       - name: Rust 1.97.0 + aarch64-linux-android
@@ -107,4 +109,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" build/*.apk --title "${{ github.ref_name }}" --generate-notes
+        run: |
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" build/*.apk --clobber
+          else
+            gh release create "${{ github.ref_name }}" build/*.apk --title "${{ github.ref_name }}" --generate-notes
+          fi

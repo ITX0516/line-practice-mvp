@@ -349,6 +349,20 @@ func _resolve_car_data(model: String) -> String:
 	# 1) Data the player installed into user://car_data/<model>/ (data.acd or data/car.ini):
 	#    on Android this is the only source; on desktop it overrides the AC install.
 	var user_dir := "user://car_data/%s" % model
+	if not _has_car_data(user_dir):
+		# Bundled in the APK / PCK (personal build): res:// lives inside the PCK and rustyAC
+		# reads real files, so the data.acd is copied to user:// once on first launch.
+		var bundled := "res://car_data/%s/data.acd" % model
+		if FileAccess.file_exists(bundled):
+			DirAccess.make_dir_recursive_absolute(user_dir)
+			var src := FileAccess.open(bundled, FileAccess.READ)
+			if src != null:
+				var bytes := src.get_buffer(src.get_length())
+				src.close()
+				var dst := FileAccess.open(user_dir.path_join("data.acd"), FileAccess.WRITE)
+				if dst != null:
+					dst.store_buffer(bytes)
+					dst.close()
 	if _has_car_data(user_dir):
 		return ProjectSettings.globalize_path(user_dir.path_join("data"))
 	# 2) Optional copy next to the project (git-ignored): res://car_data/<model>/data

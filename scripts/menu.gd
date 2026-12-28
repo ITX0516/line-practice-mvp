@@ -47,6 +47,9 @@ func _find_ac_root() -> String:
 	return ""
 
 func _car_available(model: String) -> bool:
+	# Bundled with the app (personal build, mobile plug-and-play): res://car_data/<model>/data.acd
+	if FileAccess.file_exists("res://car_data/%s/data.acd" % model):
+		return true
 	if _ac_root == "":
 		return false
 	var dir := _ac_root.path_join("content/cars").path_join(model)
@@ -176,7 +179,7 @@ func _refresh_status() -> void:
 	var pad_txt := "未连接（键盘 / 触屏可用）"
 	if _pad != null and _pad.has_pad():
 		pad_txt = _pad.pad_name
-	var ac_txt := "未找到 AC 安装（启动后用『选择 data.acd』导入车辆数据）" if _ac_root == "" else _ac_root
+	var ac_txt := "未找到（手机端使用内置车辆数据，可直接开）" if _ac_root == "" else _ac_root
 	_status_label.text = "手柄: %s\nAC 安装: %s" % [pad_txt, ac_txt]
 
 func _on_difficulty_selected(index: int) -> void:

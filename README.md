@@ -72,7 +72,7 @@ HUD：左上速度、物理状态（每帧步数 / 累计步数 / 赛道 / 档�
 ## 资源来源（车和赛道从哪来）
 
 - rustyAC 仓库**不带任何车或赛道**（Kunos 的内容不进它的仓库；它的浏览器版预览包也是用 `tools/web_pack` 从你自己的 AC 安装里拷出来的）。所以这里的车和赛道全部直接读你自己的 Assetto Corsa 安装：车 `content/cars/<model>/data(.acd)`，赛道 `content/tracks/<name>`（默认 `spa`，另有 monza、ks_nordschleife、ks_brands_hatch 等已安装赛道可换）。
-- 本仓库不包含任何 Kunos / Assetto Corsa 资源，APK 里也不含；手机端首次运行用『选择 data.acd』导入车辆数据（见安卓一节）。手机端目前没有赛道文件，会回退到椭圆地面。
+- 手机端开箱即玩：`car_data/<model>/data.acd` 打包进了 APK（8 辆车：Porsche 911 GT3 R 2016、GT86、MX-5 ND、BMW Z4、M3 E92、Ferrari 458、718 Cayman S、Abarth 500，共约 1.4 MB，只有车辆数据、没有模型/贴图/赛道）。首次启动时自动把 `res://car_data/<model>/data.acd` 复制到 `user://car_data/<model>/data.acd`（res:// 在 PCK 里，rustyAC 读真实文件），直接开车，不用选文件、不用装 AC。手机端没有赛道文件，使用椭圆练习场（主界面 Spa 选项自动禁用）；Spa 的完整画面与真实赛道物理需要桌面 + 本机 AC 安装。
 
 ## 构建 Rust 扩展（Windows）
 
@@ -119,12 +119,7 @@ godot --headless --path . -s tests/test_gamepad.gd
 - 流程：Rust 1.97.0 + `aarch64-linux-android` + NDK r27c 编出 `rustyac_bridge.android.arm64.so` → 下载 Godot 4.8 Linux 编辑器和导出模板 → JDK 17 + debug keystore → `godot --headless --export-debug "Android" build/line-practice-mvp.apk` → 上传 artifact `line-practice-mvp-apk`；推 `v*` tag 时自动挂到 Release。
 - 产物：debug 签名的 `line-practice-mvp.apk`（仅 arm64-v8a，包名 `com.linepractice.mvp`）。手机上装之前允许未知来源。
 
-首次在手机上运行（APK 里不含 Kunos 数据）：
-
-1. 把 PC 上 `assettocorsa/content/cars/ks_toyota_gt86/data.acd` 传到手机（数据线 / 微信文件 / 网盘都行）。
-2. 打开游戏，HUD 会提示找不到数据，屏幕中间出现『选择 data.acd』按钮。
-3. 点按钮 → 系统文件选择器里选那个 `data.acd` → 应用把它复制到 `user://car_data/ks_toyota_gt86/data.acd`（rustyAC 原地解密），立即加载开车。
-4. 之后启动直接读这份数据，不用再选。
+首次在手机上运行：装好 APK 直接打开 → 主界面选难度 / 车辆 → 开始练习，无需任何额外文件（内置 8 辆车的 `data.acd`，首次启动自动释放到 `user://car_data/`）。若想换内置列表之外的车，桌面版里可以用『选择 data.acd』按钮导入该车的 `data.acd`。
 
 说明与未验证项：
 

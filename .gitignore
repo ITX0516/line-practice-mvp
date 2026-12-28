@@ -4,5 +4,4 @@
 export_credentials.cfg
 # Rust build output (the built DLL is committed in addons/rustyac_physics/bin/)
 native/rustyac_bridge/target/
-# Local copy of Assetto Corsa car data (never commit Kunos content)
-car_data/
+# car_data/<model>/data.acd is bundled for the personal plug-and-play APK (data only)
