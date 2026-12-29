@@ -145,11 +145,13 @@ cargo run --release --example prebuild_ai_grid -- <track folder>
 
 | 档位 | 内容 | 体积 | 三角形 |
 |---|---|---|---|
-| 精简版（默认，内置） | 赛道附近全精度（路面/路肩/护栏/挡板/围栏/树/灌木/草地/砂石/线/沟槽），远处大件道具 meshopt 简化 20%，观众/车辆等不导出；路面/路肩/草地贴图 1024，其余 512 | 59 MB | 691,028 |
-| 性能版（内置） | 完整导入（93 个材质组全部保留，不简化不删除），贴图降到 256（路面等 512） | 86 MB | 1,511,075 |
+| 精简版（默认，内置） | 赛道附近全精度（路面/路肩/护栏/挡板/围栏/树/灌木/草地/砂石/线/沟槽），远处大件道具 meshopt 简化 20%，观众/车辆等不导出；路面/路肩/草地贴图 1024，其余 512 | 63 MB | 691,028 |
+| 性能版（内置） | 完整导入（93 个材质组全部保留，不简化不删除），贴图降到 256（路面等 512） | 87 MB | 1,511,075 |
 | 完整版（需自行导入） | 完整导入 + 原版贴图不缩放（约 250 MB）；把 `tools/export_spa_visual.gd --mode=full` 的输出放到 `Android/data/com.linepractice.mvp/files/track_data/spa_visual_full/`（或 `res://track_data/spa_visual_full/`）后主界面可选 | ~250 MB | 1,511,075 |
 
 导出命令：`godot --headless --path . -s tools/export_spa_visual.gd -- --mode=lite|perf|full`（lite 输出 `spa_visual`，perf 输出 `spa_visual_perf`，full 输出 `spa_visual_full`）。
+
+材质修复（v0.8.1）：`ksMultilayer*` 着色器（`ksMultilayer`、`ksMultilayer_fresnel_nm` 等）都走遮罩混合——之前只认 `ksMultilayer`，Spa 的 `asph` 路面（`ksMultilayer_fresnel_nm`）只画了黑色底图所以路面一滩黑；车窗玻璃透明度改为 92%（alpha 0.08）；车模 `collider.kn5` 随车辆数据一起内置（3 KB），桥直接从车目录加载，护栏/挡板碰撞恢复（车会撞停，不再穿墙；碰撞盒本身只和路面碰撞，墙体碰撞靠这个车体网格）。
 
 画面设置（v0.8.0）：`shaders/sky.gdshader` 程序天空（渐变 + 云 + 太阳）、ACES 色调映射、暖色阳光 + PSSM 2 级阴影、距离雾（空气透视）、轻微 glow 与饱和度/对比度调整；赛道与车模材质开启各向异性过滤 + mipmap，路面贴图提升到 1024。
 

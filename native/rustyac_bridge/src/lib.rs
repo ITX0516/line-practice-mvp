@@ -811,6 +811,25 @@ impl RustyACCar {
             if let Some(root) = ac_root_of(&path) {
                 // The car's own `collider.kn5` for wall contacts; the floor boxes work without it.
                 let _ = sim.car.car.load_collider_mesh(&root);
+            } else if let Some(car_dir) = Path::new(&path).parent() {
+                // Bundled car folder (user://car_data/<model>/): collider.kn5 sits next to
+                // the data folder. The box colliders only hit track surfaces, so without
+                // this mesh the car drives straight through walls.
+                let kn5 = car_dir.join("collider.kn5");
+                if kn5.is_file() {
+                    if let Ok((vertices, indices)) = rustyac_physics::car::colliders::load_collider_kn5(&kn5) {
+                        let mut matrix = Mat44f::IDENTITY;
+                        if let Ok(ini) = IniReader::load(&Path::new(&path).join("car.ini")) {
+                            let off = ini.get_float3("BASIC", "GRAPHICS_OFFSET").unwrap_or([0.0; 3]);
+                            let pitch = ini.get_float("BASIC", "GRAPHICS_PITCH_ROTATION").unwrap_or(0.0);
+                            matrix = rustyac_physics::car::colliders::make_body_matrix(
+                                &Vec3f::new(off[0], off[1], off[2]),
+                                pitch * 0.017453,
+                            );
+                        }
+                        sim.car.car.init_collider_mesh(rustyac_physics::car::colliders::ColliderMesh { vertices, indices, matrix });
+                    }
+                }
             }
         }
         sim.place(Vector3::ZERO, 0.0);

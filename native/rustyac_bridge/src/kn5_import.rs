@@ -161,7 +161,7 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         // `ksMultilayer`: txDiffuse is only the base layer; txMask's R/G/B/A channels blend
         // txDetailR/G/B/A over it (AC's multi-layer track shader: e.g. Spa's huge ground
         // plane is tarmac/soil picked by its mask). Composite the layers on the CPU once.
-        if m.shader == "ksMultilayer" {
+        if m.shader.game_text().contains("Multilayer") {
             if let Some(tex) = build_multilayer(&kn5, &mut reader, m) {
                 mat.set_texture(TextureParam::ALBEDO, &tex);
                 has_texture = true;
@@ -194,7 +194,7 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
             let n = m.name.game_text().to_ascii_lowercase();
             let s = m.shader.game_text().to_ascii_lowercase();
             if s.contains("windscreen") || n.contains("glass") || n.contains("window") {
-                mat.set_albedo(Color::from_rgba(0.92, 0.96, 1.0, 0.22));
+                mat.set_albedo(Color::from_rgba(0.92, 0.96, 1.0, 0.08));
             }
         }
         materials.push(Some(mat));
