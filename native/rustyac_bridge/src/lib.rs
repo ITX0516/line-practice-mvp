@@ -167,6 +167,8 @@ struct Sim {
     /// Analog (pad) steering: the stick value, before the gamepad assist.
     steer_raw: f32,
     analog_mode: bool,
+    /// Touch wheel (iOS port's touch layer): direct steering, no ramp and no pad assist.
+    touch_mode: bool,
     /// Gamepad steering assist: speed-sensitive lock, understeer limit, auto countersteer.
     assist: bool,
     /// Speed-sensitivity of the lock: factor = 1 / (1 + v * k). 0 = no speed sensitivity.
@@ -198,6 +200,7 @@ impl Sim {
             shift_down: false,
             steer_raw: 0.0,
             analog_mode: false,
+            touch_mode: false,
             assist: true,
             steer_sens_k: 0.031,
         }
@@ -313,8 +316,14 @@ impl Sim {
         let mut ran = 0u32;
         while self.accumulator >= DT as f64 && ran < MAX_STEPS_PER_FRAME {
             if self.analog_mode {
-                // Pad stick: linear, or through the gamepad assist.
-                self.steer = if self.assist { self.assist_steer() } else { self.steer_raw };
+                // Pad stick: linear, or through the gamepad assist. Touch wheel: as given.
+                self.steer = if self.touch_mode {
+                    self.steer_raw
+                } else if self.assist {
+                    self.assist_steer()
+                } else {
+                    self.steer_raw
+                };
             } else {
                 // Touch/keyboard: ramps toward the target like AC's keyboard device; centers faster.
                 let rate = if self.steer_target.abs() < self.steer.abs() { STEER_RETURN_SPEED } else { STEER_SPEED };
@@ -710,6 +719,7 @@ impl RustyACCar {
     fn set_controls(&mut self, steer: f32, gas: f32, brake: f32) {
         let Some(sim) = self.sim.as_mut() else { return };
         sim.analog_mode = false;
+        sim.touch_mode = false;
         sim.steer_target = steer.clamp(-1.0, 1.0);
         sim.gas = gas.clamp(0.0, 1.0);
         sim.brake = brake.clamp(0.0, 1.0);
@@ -722,6 +732,22 @@ impl RustyACCar {
         let Some(sim) = self.sim.as_mut() else { return };
         let s = steer.clamp(-1.0, 1.0);
         sim.analog_mode = true;
+        sim.touch_mode = false;
+        sim.steer_target = s;
+        sim.steer_raw = s;
+        sim.steer = s;
+        sim.gas = gas.clamp(0.0, 1.0);
+        sim.brake = brake.clamp(0.0, 1.0);
+    }
+
+    /// Touch layer (the iOS port's steering wheel + pedals): direct steering, no ramp, no
+    /// gamepad assist; the touch curves are applied by the caller.
+    #[func]
+    fn set_controls_direct(&mut self, steer: f32, gas: f32, brake: f32) {
+        let Some(sim) = self.sim.as_mut() else { return };
+        let s = steer.clamp(-1.0, 1.0);
+        sim.analog_mode = true;
+        sim.touch_mode = true;
         sim.steer_target = s;
         sim.steer_raw = s;
         sim.steer = s;

@@ -12,7 +12,7 @@
   - 坐标：**AC 的 +X 是车头朝向时的左侧**（用 AC 自己的 kn5 验证：`WHEEL_LF` 在 +X，前轮在 +Z），Godot 是 +X 右、-Z 前，所以 X 和 Z 一起翻（绕 Y 转 180°，纯旋转不镜像）：`(x,y,z) → (-x,y,-z)`；早期只翻 Z 导致整张 Spa 和车左右镜像、贴图文字反了，已修正。AC 的 `steer` +1 = 车右，和本扩展 API 同号，直接透传。
 - 地面（两种）：
   - **真实 AC 赛道（默认）**：自动找 AC 安装里的 `content/tracks/spa`（Spa-Francorchamps，6946 m），用 rustyAC 自己的 `Track` 载入——**路面物理就是游戏原版数据**：物理网格（3.kn5 的 455 个网格、588,295 三角形）、`surfaces.ini` 表面（沥青 ASPH-SPA_*、路肩 KERB、草地 GRASS、砂石 SAND、墙 WALL…每个网格带自己的 `SurfaceDef`）、护栏碰撞、计时线；`load_car` 用 `TrackGround` 当轮胎射线地面并 `set_track` 让碰撞通道去撞赛道网格，发车点取赛道 `START` 车位。可用 `RUSTYAC_TRACK` / `--track=` 换别的 AC 赛道，`--no-track` 强制用椭圆地面。
-  - **赛道画面（桌面）**：读赛道 `models.ini` 里的 kn5 视觉模型连贴图导入：1,511,075 三角形、93 个材质、68 张贴图（DDS 的 DXT1/DXT3/DXT5 直接以压缩格式交给 GPU，未压缩 BGRA 转 RGBA，PNG/JPG 也支持），约 0.7 s 建完。处理：① `ksGrass` 草叶公告板（约 97 万三角形，贴图只是遮罩）跳过；② 与物理网格同套的 `3.kn5`（barriers，455 节点、1 个图集材质，AC 用专用着色器画）跳过；③ `ksMultilayer` 材质（`top-ext`、`road-ext-tile`、`CURB_B`）在 CPU 上按 txMask 的 R/G/B/A 通道把 txDetailR/G/B/A 混合到底图（自带 DXT1/3/5 解码）；④ CSP 的远景地形盖板 `top-ext`（半径 9 km 的大平面，直接画会是一滩深绿盖住整条路）跳过。不透明表面双面渲染，透明/镂空表面按 kn5 的 alpha 标志处理。手机端没有赛道文件，仍用按表面上色的物理网格。
+  - **赛道画面（桌面）**：读赛道 `models.ini` 里的 kn5 视觉模型连贴图导入：1,511,075 三角形、93 个材质、68 张贴图（DDS 的 DXT1/DXT3/DXT5 直接以压缩格式交给 GPU，未压缩 BGRA 转 RGBA，PNG/JPG 也支持），约 0.7 s 建完。处理：① `ksGrass` 草叶公告板（约 97 万三角形，贴图只是遮罩）跳过；② 与物理网格同套的 `3.kn5`（barriers，455 节点、1 个图集材质，AC 用专用着色器画）跳过；③ `ksMultilayer` 材质（`top-ext`、`road-ext-tile`、`CURB_B`）在 CPU 上按 txMask 的 R/G/B/A 通道把 txDetailR/G/B/A 混合到底图（自带 DXT1/3/5 解码）；④ CSP 的远景地形盖板 `top-ext`（半径 9 km 的大平面，直接画会是一滩深绿盖住整条路）跳过。不透明表面双面渲染，透明/镂空表面按 kn5 的 alpha 标志处理。手机端没有赛道视觉 kn5（441 MB 太大），用按表面上色的物理网格（588,295 三角形 / 21 个表面）。
   - **赛车画面（桌面）**：读车辆文件夹里的主 kn5（如 `porsche_911_gt3_r.kn5`，297,581 三角形、56 材质、20 贴图，约 0.06 s），车漆/玻璃材质更亮（roughness 0.42、specular 0.5、metallic 0.15），不透明材质背面剔除（驾驶舱里能看到内饰）；读不到时退回方块车。场景开启方向光阴影、程序天空和 4x MSAA。
   - **椭圆地面（找不到赛道时的后备）**：桥里自己实现的 `OvalGround`（AC 的 `RayTrackCollisionProvider`），平面 y=0，椭圆沥青环（半径 55/35 m、半宽 5 m，与 `scripts/track_builder.gd` 一致）；环外是 AC 原版 `[GRASS]` 表面（抓地 0.6、脏污、颠簸）。
 - 车辆数据从你自己电脑上的 Assetto Corsa 安装读取（`content/cars/<model>/data`，`data.acd` 由 rustyAC 原地解密），**本仓库不包含任何 Kunos / Assetto Corsa 资源**。查找顺序：环境变量 `RUSTYAC_CAR_DATA` → `res://car_data/<model>/data`（已 gitignore，可放自己的副本）→ `AC_ROOT` → Steam 库里的 `steamapps/common/assettocorsa`。
@@ -72,7 +72,7 @@ HUD：左上速度、物理状态（每帧步数 / 累计步数 / 赛道 / 档�
 ## 资源来源（车和赛道从哪来）
 
 - rustyAC 仓库**不带任何车或赛道**（Kunos 的内容不进它的仓库；它的浏览器版预览包也是用 `tools/web_pack` 从你自己的 AC 安装里拷出来的）。所以这里的车和赛道全部直接读你自己的 Assetto Corsa 安装：车 `content/cars/<model>/data(.acd)`，赛道 `content/tracks/<name>`（默认 `spa`，另有 monza、ks_nordschleife、ks_brands_hatch 等已安装赛道可换）。
-- 手机端开箱即玩：`car_data/<model>/data.acd` 打包进了 APK（8 辆车：Porsche 911 GT3 R 2016、GT86、MX-5 ND、BMW Z4、M3 E92、Ferrari 458、718 Cayman S、Abarth 500，共约 1.4 MB，只有车辆数据、没有模型/贴图/赛道）。首次启动时自动把 `res://car_data/<model>/data.acd` 复制到 `user://car_data/<model>/data.acd`（res:// 在 PCK 里，rustyAC 读真实文件），直接开车，不用选文件、不用装 AC。手机端也能跑 Spa：`track_data/spa_pack.zip`（36 MB：物理网格 `3.kn5`、从 `spa.kn5` 抽出的 500 个 `AC_*` 辅助节点（发车格/维修区/计时门，46 KB）、`data/`、`ai/` 两条线）打进 APK，首次启动解压到 `user://track_data/spa/`（约 75 MB，0.3 s），`load_track` 直接读它——真 Spa 物理、真实发车位与计时线；手机端画面用按表面上色的物理网格（588,295 三角形 / 21 个表面，无贴图），桌面有 AC 安装时仍优先用完整 AC Spa（含 441 MB 视觉 kn5 和贴图）。
+- 手机端开箱即玩：`car_data/<model>/data.acd` 打包进了 APK（8 辆车：Porsche 911 GT3 R 2016、GT86、MX-5 ND、BMW Z4、M3 E92、Ferrari 458、718 Cayman S、Abarth 500，共约 1.4 MB，只有车辆数据）；另外打包了 Porsche 911 GT3 R 的真实车模 `porsche_911_gt3_r.kn5`（42 MB，297,581 三角形、56 材质、20 贴图，首次启动复制到 `user://car_data/<model>/`），手机上看到的是真车而不是方块。首次启动时自动把 `res://car_data/<model>/data.acd` 复制到 `user://car_data/<model>/data.acd`（res:// 在 PCK 里，rustyAC 读真实文件），直接开车，不用选文件、不用装 AC。手机端也能跑 Spa：`track_data/spa_pack.zip`（37 MB：物理网格 `3.kn5`、从 `spa.kn5` 抽出的 500 个 `AC_*` 辅助节点（发车格/维修区/计时门，46 KB）、`data/`、`ai/` 两条线）打进 APK，CI 导出前解压成 `track_data/spa/` 的独立文件，首次进游戏复制到 `user://track_data/spa/`（约 77 MB，带进度条），`load_track` 直接读它——真 Spa 物理、真实发车位与计时线；手机端画面用按表面上色的物理网格（588,295 三角形 / 21 个表面，无贴图），桌面有 AC 安装时仍优先用完整 AC Spa（含 441 MB 视觉 kn5 和贴图）。
 
 ## 构建 Rust 扩展（Windows）
 
@@ -109,6 +109,18 @@ godot --headless --path . -s tests/test_gamepad.gd
 # 给赛道包重建 AI 线查找网格（桌面工具，输出写回 <track>/ai/fast_lane.ai）
 cargo run --release --example prebuild_ai_grid -- <track folder>
 ```
+
+## 手机操作层（移植自 rustyAC 的 iOS 版）
+
+`scripts/ios_controls.gd` 按 [native-Asseto-Corsa-ipa](https://github.com/veipkoderkrutoi/native-Asseto-Corsa-ipa)（rustyAC 物理的 iOS 移植版）的 `ios/GameViewController.m`、`core/ac_pal_bridge.c`、`ios/ACSettings.m` 逐项移植，手机 / 触屏上自动启用（桌面加 `--touch-ui` 可预览）：
+
+- **转向**：左下圆形方向盘（`ACWheelControl`）——相对拖动，`value = 起始值 + dx / span`，`span = max(60, 宽度×0.62/灵敏度)`，死区 0.02，松手自动回正；三辐转子随转向值转动（`value × 2.6 rad`）。
+- **油门 / 刹车**：右下两根大竖踏板（`ACPedalControl`）——按在踏板内任意位置即按高度比例给油/刹车（0..1 模拟量），从下往上填充，绿色 GAS、红色 BRAKE，可同时按住（多点触控）。
+- **按钮**：踏板上方 `GEAR -` / `GEAR +`（手动档升降档）、方向盘右侧 `HANDBRAKE`（按住手刹）和 `AUTO`/`MANUAL`（自动/手动变速箱切换）、右上 `CAMERA`（追尾/第一人称）、`MENU`（回主菜单）。
+- **HUD**：顶部居中面板（大号速度、`xxxx rpm`、红色档位）＋下方计时面板（当前圈、BEST、LAST、LAPS），和 iOS 版一样的字号比例与配色。
+- **输入曲线**：照搬 `ac_map_touch`——转向死区 0.02、expo 0.25；油门/刹车死区 0.02、expo 0.10；触屏转向直通物理层（不经过键盘斜坡和手柄辅助），桥里新增 `set_controls_direct`。
+- **布局**：按 iOS 的 390 pt 参考高度等比缩放并避开屏幕安全区（刘海/挖孔）；触屏时旧的 ◀▶/油门/刹车按钮和 AC 底部 HUD 隐藏，桌面仍保留。
+- 设置默认值同 iOS `ACSettings`（灵敏度 1.0、死区 0.02、按钮缩放 1.0、HUD 开），存在 `user://touch_ui.cfg`。
 
 ## 安卓（GitHub Actions 打包，统一签名）
 

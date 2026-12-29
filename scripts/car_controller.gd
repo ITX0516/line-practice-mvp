@@ -20,6 +20,20 @@ extends Node3D
 
 ## AC physics step, s.
 const STEP_S := 0.003
+## Files of the bundled Spa pack (res://track_data/spa/... in the APK, spa_pack.zip in the
+## source tree). Used as a fallback when the PCK directory listing is unavailable.
+const SPA_PACK_FILES: Array[String] = [
+	"3.kn5", "ai/fast_lane.ai", "ai/pit_lane.ai", "models.ini", "spa_helpers.kn5",
+	"data/Udown10m_soft.csv", "data/Udownleft10x10m_soft.csv", "data/ai_hints.ini",
+	"data/audio_sources.ini", "data/camera_facing.ini", "data/cameras.ini", "data/cameras_1.ini",
+	"data/cameras_2.ini", "data/cameras_start.ini", "data/crew.ini", "data/down1m_soft.csv",
+	"data/down2_5m_soft.csv", "data/down5m_soft.csv", "data/down_up_down_10mx1m_mid.csv",
+	"data/downleftstay10x5m_soft.csv", "data/drs_zones.ini", "data/groove.ini",
+	"data/ideal_line.ai", "data/left10m_mid.csv", "data/left10m_soft.csv", "data/left5m_soft.csv",
+	"data/lighting.ini", "data/map.ini", "data/min_follow.csv", "data/min_follow_curva.csv",
+	"data/overlays.ini", "data/sections.ini", "data/startinglights.ini", "data/surfaces.ini",
+	"data/up1m_soft.csv", "data/up2_5m_soft.csv", "data/up5m_soft.csv", "data/vill_follow.csv",
+]
 const Gamepad := preload("res://scripts/gamepad.gd")
 const Controls := preload("res://scripts/controls.gd")
 
@@ -57,6 +71,14 @@ var _steps_total: int = 0
 var _file_dialog: FileDialog
 var _camera_edge: bool = false
 var _model_visual: bool = false
+## Touch layer (scripts/ios_controls.gd): raw wheel / pedal values + one-shot gear shifts.
+var _has_touch_ui: bool = false
+var _touch_steer: float = 0.0
+var _touch_throttle: float = 0.0
+var _touch_brake: float = 0.0
+var _touch_handbrake: float = 0.0
+var _touch_gear_up: bool = false
+var _touch_gear_dn: bool = false
 
 func _ready() -> void:
 	_pad = Gamepad.new()
@@ -178,10 +200,18 @@ func _prepare_bundled_track(track_name: String, on_stage: Callable = Callable())
 		return ProjectSettings.globalize_path(dir)
 	var t0 := Time.get_ticks_msec()
 	var res_dir := "res://track_data/%s" % track_name
-	if DirAccess.dir_exists_absolute(res_dir):
+	if DirAccess.dir_exists_absolute(res_dir) or FileAccess.file_exists(res_dir.path_join("3.kn5")):
 		DirAccess.make_dir_recursive_absolute(dir)
 		var files: Array[String] = []
 		_collect_files(res_dir, "", files)
+		if files.is_empty() and FileAccess.file_exists(res_dir.path_join("3.kn5")):
+			# The PCK directory listing can be unavailable on Android: use the known list.
+			for rel in SPA_PACK_FILES:
+				if track_name == "spa":
+					files.append(rel)
+		if files.is_empty():
+			push_warning("track pack: no files found in " + res_dir)
+			return ""
 		var total_bytes := 0
 		for rel in files:
 			var probe := FileAccess.open(res_dir.path_join(rel), FileAccess.READ)
@@ -286,6 +316,35 @@ func _load_car() -> bool:
 	Log.info("load_car ok: model=%s spawn=%s yaw=%.2f in %d ms" % [_model, str(_spawn_pos), _spawn_yaw, Time.get_ticks_msec() - t0])
 	return true
 
+## Called by main.gd every frame with the iOS-style touch layer's values. Steering and the
+## pedals are applied directly (no ramp, no pad assist); the touch curves from the iOS
+## port's core/ac_pal_bridge.c (ac_map_touch: deadzone 0.02, expo 0.25 steering / 0.10
+## pedals) are applied here.
+func set_touch_controls(steer: float, throttle: float, brake: float, handbrake: float, gear_up: bool, gear_dn: bool) -> void:
+	_has_touch_ui = true
+	_touch_steer = steer
+	_touch_throttle = throttle
+	_touch_brake = brake
+	_touch_handbrake = handbrake
+	_touch_gear_up = _touch_gear_up or gear_up
+	_touch_gear_dn = _touch_gear_dn or gear_dn
+
+## AC's touch input curve (ac_pal_bridge.c ac_apply_expo(ac_apply_deadzone(v, dz), expo)).
+static func touch_curve(v: float, dz: float, expo: float) -> float:
+	v = clampf(v, -1.0, 1.0)
+	if absf(v) <= dz:
+		return 0.0
+	v = (v - signf(v) * dz) / (1.0 - dz)
+	return v * (1.0 - expo + expo * v * v)
+
+## AUTO / MANUAL button of the touch layer.
+func set_auto_gearbox(on: bool) -> void:
+	if controls == null:
+		return
+	controls.auto_gearbox = on
+	controls.save_file()
+	_apply_controls()
+
 func _physics_process(delta: float) -> void:
 	var c: Dictionary = controls.poll(_pad, delta)
 	_camera_edge = bool(c.get("camera", false))
@@ -302,11 +361,26 @@ func _physics_process(delta: float) -> void:
 		return
 	if bool(c.get("reset", false)):
 		reset_car()
+	var hb: float = maxf(float(c.get("handbrake", 0.0)), _touch_handbrake)
 	if _physics.has_method("set_handbrake"):
-		_physics.set_handbrake(float(c.get("handbrake", 0.0)))
+		_physics.set_handbrake(hb)
+	var shift_up: bool = bool(c.get("gear_up", false)) or _touch_gear_up
+	var shift_dn: bool = bool(c.get("gear_dn", false)) or _touch_gear_dn
+	_touch_gear_up = false
+	_touch_gear_dn = false
 	if _physics.has_method("set_shift"):
-		_physics.set_shift(bool(c.get("gear_up", false)), bool(c.get("gear_dn", false)))
-	if analog:
+		_physics.set_shift(shift_up, shift_dn)
+	var pad_active: bool = analog or absf(steer) > 0.001 or throttle > 0.001 or brake > 0.001
+	var touch_active: bool = absf(_touch_steer) > 0.001 or _touch_throttle > 0.001 or _touch_brake > 0.001
+	if _has_touch_ui and not pad_active:
+		var ts: float = touch_curve(_touch_steer, 0.02, 0.25)
+		var tt: float = maxf(0.0, touch_curve(_touch_throttle, 0.02, 0.10))
+		var tb: float = maxf(0.0, touch_curve(_touch_brake, 0.02, 0.10))
+		if _physics.has_method("set_controls_direct"):
+			_physics.set_controls_direct(ts, tt, tb)
+		else:
+			_physics.set_controls_analog(ts, tt, tb)
+	elif analog:
 		# Pad stick position is applied as given (no touch/keyboard steering ramp).
 		_physics.set_controls_analog(steer, throttle, brake)
 	else:
@@ -505,6 +579,9 @@ func _resolve_car_data(model: String) -> String:
 				if dst != null:
 					dst.store_buffer(bytes)
 					dst.close()
+	# The car's visual model (kn5) bundled next to the data (the Porsche 911 GT3 R): copied
+	# to user:// once so the phone shows the real car instead of the box stand-in.
+	_copy_bundled_car_visual(model, user_dir)
 	if _has_car_data(user_dir):
 		return ProjectSettings.globalize_path(user_dir.path_join("data"))
 	# 2) Optional copy next to the project (git-ignored): res://car_data/<model>/data
@@ -521,6 +598,30 @@ func _resolve_car_data(model: String) -> String:
 
 func _has_car_data(dir: String) -> bool:
 	return FileAccess.file_exists(dir.path_join("data.acd")) or FileAccess.file_exists(dir.path_join("data/car.ini"))
+
+## Copies the car's bundled kn5 visual model(s) from res://car_data/<model>/ to user:// once.
+func _copy_bundled_car_visual(model: String, user_dir: String) -> void:
+	var res_dir := "res://car_data/%s" % model
+	var d := DirAccess.open(res_dir)
+	if d == null:
+		return
+	var t0 := Time.get_ticks_msec()
+	for f in d.get_files():
+		if not f.to_lower().ends_with(".kn5"):
+			continue
+		var dst_path := user_dir.path_join(f)
+		if FileAccess.file_exists(dst_path):
+			continue
+		var src := FileAccess.open(res_dir.path_join(f), FileAccess.READ)
+		if src == null:
+			continue
+		var bytes := src.get_buffer(src.get_length())
+		src.close()
+		var out := FileAccess.open(dst_path, FileAccess.WRITE)
+		if out != null:
+			out.store_buffer(bytes)
+			out.close()
+			Log.info("car visual: copied %s (%.1f MB) to %s in %d ms" % [f, float(bytes.size()) / 1048576.0, dst_path, Time.get_ticks_msec() - t0])
 
 ## Assetto Corsa install folders: AC_ROOT, then Steam libraries found in libraryfolders.vdf.
 func _ac_roots() -> PackedStringArray:

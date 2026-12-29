@@ -122,6 +122,7 @@ jobs:
               "assets/track_data/spa/ai/fast_lane.ai",
               "assets/track_data/spa/data/surfaces.ini",
               "assets/car_data/ks_porsche_911_gt3_r_2016/data.acd",
+              "assets/car_data/ks_porsche_911_gt3_r_2016/porsche_911_gt3_r.kn5",
           ]
           missing = [n for n in need if n not in names]
           scripts = [n for n in names if n.startswith("assets/scripts/")]

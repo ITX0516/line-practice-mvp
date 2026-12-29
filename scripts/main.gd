@@ -5,6 +5,7 @@ extends Node3D
 const ControlsPanel := preload("res://scripts/controls_panel.gd")
 const EngineAudio := preload("res://scripts/engine_audio.gd")
 const DrivingHud := preload("res://scripts/driving_hud.gd")
+const IosControls := preload("res://scripts/ios_controls.gd")
 ## First-person eye in the car's local frame (Godot: -Z forward, +X right): a hood camera
 ## just above the bonnet at the windshield base, looking over the front of the car.
 @export var eye: Vector3 = Vector3(0.0, 1.00, -0.80)
@@ -28,6 +29,8 @@ var _loading_layer: CanvasLayer
 var _loading_note: Label
 var _loading_bar: ProgressBar
 var _loading_text := ""
+var _ios_ui
+var _touch_ui := false
 
 func _ready() -> void:
 	if hud.has_signal("controls_changed"):
@@ -36,7 +39,8 @@ func _ready() -> void:
 		pick_btn.visible = false
 		pick_btn.pressed.connect(_on_pick_data)
 	_setup_controls_ui()
-	Log.info("main scene: car=%s track_mode=%s difficulty=%d" % [str(Game.car_model), str(Game.track_mode), Game.difficulty])
+	_setup_touch_ui()
+	Log.info("main scene: car=%s track_mode=%s difficulty=%d touch_ui=%s" % [str(Game.car_model), str(Game.track_mode), Game.difficulty, str(_touch_ui)])
 	# Everything heavy (unpacking / loading Spa, loading the car, building the visuals) runs
 	# behind this screen, yielding between stages so the text can update.
 	_show_loading("准备载入…")
@@ -61,10 +65,14 @@ func _ready() -> void:
 	_audio.cylinders = 6
 	add_child(_audio)
 	# AC-style driving HUD (rpm / gear / speed / fuel / lap time / pedal bars) over the view.
-	_hud_draw = DrivingHud.new()
-	var hud_root: Control = hud.get_node("Root")
-	hud_root.add_child(_hud_draw)
-	hud_root.move_child(_hud_draw, 0)
+	# The touch UI (iOS port) draws its own HUD panel and timing panel instead.
+	if not _touch_ui:
+		_hud_draw = DrivingHud.new()
+		var hud_root: Control = hud.get_node("Root")
+		hud_root.add_child(_hud_draw)
+		hud_root.move_child(_hud_draw, 0)
+	if _ios_ui != null and car and car.controls != null:
+		_ios_ui.auto_gearbox = car.controls.auto_gearbox
 	await get_tree().process_frame
 	_hide_loading()
 	Log.info("main scene ready in %d ms" % (Time.get_ticks_msec() - t0))
@@ -167,6 +175,39 @@ func _setup_controls_ui() -> void:
 	root.add_child(_panel)
 	_panel.setup(car.controls)
 
+## Touch layer ported from the rustyAC iOS port (wheel, analogue pedals, gear / handbrake /
+## AUTO / CAMERA / MENU buttons, HUD + timing panels). Shown on phones / touch screens (or
+## with `--touch-ui` on desktop for testing); the old arrow buttons are hidden then.
+func _setup_touch_ui() -> void:
+	_touch_ui = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() \
+		or "--touch-ui" in OS.get_cmdline_args() or "--touch-ui" in OS.get_cmdline_user_args()
+	if not _touch_ui:
+		return
+	var root: Control = hud.get_node("Root")
+	for path in ["LeftBtn", "RightBtn", "BrakeBtn", "ThrottleBtn", "SpeedLabel", "PhysicsNote", "HintLabel"]:
+		var n := root.get_node_or_null(path)
+		if n != null:
+			n.visible = false
+	if _menu_btn != null:
+		_menu_btn.visible = false
+	if _keys_btn != null:
+		# Top-left on touch UI: the top-right belongs to the iOS CAMERA / MENU buttons.
+		_keys_btn.anchor_left = 0.0
+		_keys_btn.anchor_right = 0.0
+		_keys_btn.offset_left = 16.0
+		_keys_btn.offset_right = 150.0
+		_keys_btn.text = "设置"
+	_ios_ui = IosControls.new()
+	root.add_child(_ios_ui)
+	root.move_child(_ios_ui, 0)
+	_ios_ui.camera_pressed.connect(func() -> void: _first_person = not _first_person)
+	_ios_ui.menu_pressed.connect(_back_to_menu)
+	_ios_ui.auto_toggled.connect(_on_auto_toggled)
+
+func _on_auto_toggled(on: bool) -> void:
+	if car and car.has_method("set_auto_gearbox"):
+		car.set_auto_gearbox(on)
+
 func _back_to_menu() -> void:
 	get_tree().change_scene_to_file("res://scenes/menu.tscn")
 
@@ -178,8 +219,12 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _toggle_panel() -> void:
 	_panel.visible = not _panel.visible
+	if _ios_ui != null:
+		_ios_ui.set_enabled(not _panel.visible)
 	if not _panel.visible:
 		_panel.cancel_capture()
+		if _ios_ui != null and car and car.controls != null:
+			_ios_ui.auto_gearbox = car.controls.auto_gearbox
 
 ## Track visuals: with an AC track loaded, the real kn5 models + textures on desktop
 ## (coloured physics meshes on mobile / if kn5 import fails); otherwise the box oval stays.
@@ -199,10 +244,11 @@ func _setup_track() -> void:
 		tris = int(car.build_track_visual(track_node))
 		print("track visual: physics meshes %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
 
-## Car visuals: the car's real kn5 model on desktop; the box stand-in otherwise.
+## Car visuals: the car's real kn5 model (bundled for the Porsche, or the AC install on
+## desktop); the box stand-in only when no kn5 can be read.
 func _setup_car_visual() -> void:
 	var visual: Node3D = car.get_node_or_null("Visual")
-	if visual == null or OS.has_feature("mobile"):
+	if visual == null:
 		return
 	var t0 := Time.get_ticks_msec()
 	# Import into a fresh child first, so the boxes stay if the kn5 cannot be read.
@@ -272,3 +318,8 @@ func _process(delta: float) -> void:
 				_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)))
 			if _hud_draw:
 				_hud_draw.set_state(st)
+			if _ios_ui != null:
+				_ios_ui.set_state(st)
+	if _ios_ui != null and car and car.has_method("set_touch_controls"):
+		car.set_touch_controls(_ios_ui.steer, _ios_ui.throttle, _ios_ui.brake,
+			1.0 if _ios_ui.handbrake else 0.0, _ios_ui.consume_gear_up(), _ios_ui.consume_gear_down())
