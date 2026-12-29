@@ -137,7 +137,7 @@ cargo run --release --example prebuild_ai_grid -- <track folder>
 | 5 | Dash | `dash_cam.ini POS`，FOV 54 |
 | 6 | Cockpit | `DRIVEREYES` + `ON_BOARD_PITCH_ANGLE`，FOV 54 |
 
-`CAMERA` 按钮 / `C` 键 / 手柄 `Y` 按 AC 的 F1 顺序循环；触屏新增 `RESET` 按钮（回到发车位），车掉出地面或跑出赛道 2.2 km 外会自动重置；车模按 `car.ini` 的 `GRAPHICS_OFFSET / GRAPHICS_PITCH_ROTATION` 摆放；车窗玻璃（ksWindscreen / glass / window）半透明，座舱和 Dash 视角能透过风挡看路。
+`CAMERA` 按钮 / `C` 键 / 手柄 `Y` 按 AC 的 F1 顺序循环；触屏新增 `RESET` 按钮（回到最后一次在有效赛道表面的位置），**不自动复位**；赛道物理网格之外由 `SafeTrackGround` 在最后有效高度兜一层草地，冲出去也不会掉出地图；车模按 `car.ini` 的 `GRAPHICS_OFFSET / GRAPHICS_PITCH_ROTATION` 摆放；车窗玻璃（ksWindscreen / glass / window）半透明，座舱和 Dash 视角能透过风挡看路。
 
 ## 手机操作层（移植自 rustyAC 的 iOS 版）
 

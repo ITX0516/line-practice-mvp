@@ -37,7 +37,6 @@ var _chase_offset := Vector3.ZERO
 var _chase_snap := true
 var _prev_local_vel := Vector3.ZERO
 var _g_local := Vector3.ZERO
-var _start_pos := Vector3.INF
 ## Last pose on a valid track surface (asphalt/kerbs): RESET and the falling auto-reset put
 ## the car back there instead of the start grid.
 var _last_safe_pos := Vector3.INF
@@ -427,12 +426,11 @@ func _process(delta: float) -> void:
 		# Fresh interpolated car pose first, so the camera and the car model agree this frame.
 		if car.has_method("update_visual"):
 			car.update_visual()
-		# Remember the last pose on a valid track surface, and put the car back there when it
-		# falls off the world (drove through a gap in the barriers) or gets far away.
+		# Remember the last pose on a valid track surface (asphalt/kerbs): the RESET button
+		# puts the car back there. Nothing resets automatically: leaving the track is the
+		# player's call (the ground never drops the car into the void, see SafeTrackGround).
 		if not st.is_empty() and car.has_method("is_loaded") and car.is_loaded():
 			var pos: Vector3 = car.global_position
-			if _start_pos == Vector3.INF:
-				_start_pos = pos
 			var vel: Vector3 = st.get("velocity", Vector3.ZERO)
 			var upright: bool = car.global_transform.basis.y.y > 0.5
 			_safe_timer += delta
@@ -442,11 +440,6 @@ func _process(delta: float) -> void:
 					var fwd: Vector3 = -car.global_transform.basis.z
 					_last_safe_pos = pos
 					_last_safe_yaw = atan2(-fwd.x, -fwd.z)
-			var falling: bool = vel.y < -3.0 and pos.y < _last_safe_pos.y - 1.5
-			var lost: bool = pos.y < _last_safe_pos.y - 12.0 or pos.distance_to(_start_pos) > 2200.0
-			if falling or lost:
-				Log.info("car lost (pos=%s vel=%s), resetting" % [str(pos), str(vel)])
-				_reset_car()
 		_update_gforces(delta, st)
 		if car.has_method("consume_camera_toggle") and car.consume_camera_toggle():
 			_next_camera()

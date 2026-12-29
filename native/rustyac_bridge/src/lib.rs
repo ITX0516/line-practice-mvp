@@ -22,6 +22,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use godot::builtin::{
     Basis, Color, GString, PackedByteArray, PackedInt32Array, PackedVector2Array, PackedVector3Array, Quaternion, StringName,
@@ -36,7 +37,7 @@ use godot::prelude::*;
 use rustyac_physics::car::vanilla_car::{ScriptedDevice, VanillaCar};
 use rustyac_physics::car::ChassisEnvironment;
 use rustyac_physics::data::ini::IniReader;
-use rustyac_physics::track::{Track, TrackGround};
+use rustyac_physics::track::Track;
 use rustyac_physics::tyre::{RayCastResult, RayTrackCollisionProvider, SurfaceDef};
 use rustyac_physics::vecmath::{Mat44f, Vec3f};
 
@@ -394,6 +395,61 @@ fn surface_color(key: &str) -> Color {
     }
 }
 
+/// The track's own ground (`TrackGround`) plus a fallback floor at the last height the
+/// tyres stood on: if the car leaves the physics meshes (a gap in the barriers, the edge of
+/// the track) it lands on grass-like ground instead of falling out of the world. The car
+/// never falls into the void; getting back on the track is the player's RESET.
+struct SafeTrackGround {
+    track: Arc<Track>,
+    last_y: AtomicU32,
+    grass: SurfaceDef,
+}
+
+impl SafeTrackGround {
+    fn new(track: Arc<Track>) -> SafeTrackGround {
+        let mut grass = SurfaceDef::default();
+        grass.grip_mod = 0.6;
+        grass.is_valid_track = false;
+        grass.damping = 0.2;
+        grass.collision_category = 1;
+        SafeTrackGround { track, last_y: AtomicU32::new(f32::NAN.to_bits()), grass }
+    }
+
+    fn floor_y(&self) -> f32 {
+        let bits = self.last_y.load(Ordering::Relaxed);
+        if bits == f32::NAN.to_bits() { 0.0 } else { f32::from_bits(bits) }
+    }
+}
+
+impl RayTrackCollisionProvider for SafeTrackGround {
+    fn ray_cast(&self, org: &Vec3f, dir: &Vec3f, length: f32) -> Option<RayCastResult> {
+        if let Some(hit) = self.track.ray_cast(org, dir, length) {
+            self.last_y.store(hit.pos.y.to_bits(), Ordering::Relaxed);
+            return Some(hit);
+        }
+        if dir.y < -1e-4 {
+            let floor = self.floor_y();
+            let t = (org.y - floor) / (-dir.y);
+            if t >= 0.0 && t <= length {
+                return Some(RayCastResult {
+                    surface_def: self.grass,
+                    pos: Vec3f::new(org.x + dir.x * t, floor, org.z + dir.z * t),
+                    normal: Vec3f::new(0.0, 1.0, 0.0),
+                });
+            }
+        }
+        None
+    }
+
+    fn has_ray_caster(&self) -> bool {
+        true
+    }
+
+    fn track(&self) -> Option<&Track> {
+        Some(&self.track)
+    }
+}
+
 /// AC's native camera definitions for the loaded car (rustyAC's `CarShape` + `DrivingCamera`
 /// sources: car.ini `[GRAPHICS] DRIVEREYES`, `BONNET_CAMERA_POS`, `BUMPER_CAMERA_POS`,
 /// `ON_BOARD_PITCH_ANGLE`, `BONNET_CAMERA_PITCH`, `BUMPER_CAMERA_PITCH`; dash_cam.ini
@@ -737,7 +793,7 @@ impl RustyACCar {
         let track = self.track.clone();
         let (car, ground) = match track.clone() {
             Some(track) => {
-                let ground_box: Box<dyn RayTrackCollisionProvider + Send> = Box::new(TrackGround(Arc::clone(&track)));
+                let ground_box: Box<dyn RayTrackCollisionProvider + Send> = Box::new(SafeTrackGround::new(Arc::clone(&track)));
                 match VanillaCar::new(Path::new(&path), env, ground_box, RAND_SEED, 0.0, device) {
                     Ok(car) => (car, None),
                     Err(e) => return GString::from(format!("rustyAC: {e}").as_str()),
