@@ -66,6 +66,10 @@ var _brake_value := 0.0
 var _handbrake_down := false
 var _gear_up_edge := false
 var _gear_dn_edge := false
+## Timestamp of the last real ScreenTouch event: on phones a touch also arrives as an
+## emulated mouse event (emulate_mouse_from_touch); those are ignored so a button is not
+## handled twice (CAMERA would toggle twice and appear dead).
+var _last_touch_ms := -100000
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -195,30 +199,42 @@ func _layout() -> void:
 	_r_auto = Rect2(_r_handbrake.position.x, _r_handbrake.position.y - 40.0 * u, 118.0 * u, 34.0 * u)
 	_r_camera = Rect2(w - sr - 10.0 * u - 68.0 * u, st + 8.0 * u, 68.0 * u, 32.0 * u)
 	_r_menu = Rect2(_r_camera.position.x - 8.0 * u - 62.0 * u, st + 8.0 * u, 62.0 * u, 32.0 * u)
+	# HUD on the left edge (top centre blocked the road view); timing panel right below it.
 	var hw := 190.0 * u
-	_r_hud = Rect2((w - hw) * 0.5, st + 8.0 * u, hw, 48.0 * u)
-	_r_timing = Rect2((w - hw) * 0.5, st + 64.0 * u, hw, 72.0 * u)
+	_r_hud = Rect2(sl + 10.0 * u, st + 8.0 * u, hw, 48.0 * u)
+	_r_timing = Rect2(sl + 10.0 * u, st + 62.0 * u, hw, 72.0 * u)
 
 # ---------------------------------------------------------------------------------------
 # Input: ScreenTouch / ScreenDrag (the project emulates touches from the mouse on desktop)
 # ---------------------------------------------------------------------------------------
 
+func _consume_event() -> void:
+	var vp := get_viewport()
+	if vp != null:
+		vp.set_input_as_handled()
+
 func _input(event: InputEvent) -> void:
 	if not enabled or not visible:
 		return
 	if event is InputEventScreenTouch:
+		_last_touch_ms = Time.get_ticks_msec()
 		if event.pressed:
 			_on_press(event.index, event.position)
 		else:
 			_on_release(event.index)
 	elif event is InputEventScreenDrag:
+		_last_touch_ms = Time.get_ticks_msec()
 		_on_drag(event.index, event.position)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if Time.get_ticks_msec() - _last_touch_ms < 1000:
+			return
 		if event.pressed:
 			_on_press(-1, event.position)
 		else:
 			_on_release(-1)
 	elif event is InputEventMouseMotion and _touch_widget.has(-1):
+		if Time.get_ticks_msec() - _last_touch_ms < 1000:
+			return
 		_on_drag(-1, event.position)
 
 func _widget_at(pos: Vector2) -> String:
@@ -277,7 +293,7 @@ func _on_press(index: int, pos: Vector2) -> void:
 			_pressed_btn[index] = w
 			menu_pressed.emit()
 	handbrake = _handbrake_down
-	get_viewport().set_input_as_handled()
+	_consume_event()
 	queue_redraw()
 
 func _on_drag(index: int, pos: Vector2) -> void:
@@ -289,7 +305,7 @@ func _on_drag(index: int, pos: Vector2) -> void:
 		_update_wheel(pos.x)
 	elif w == "gas" or w == "brake":
 		_update_pedal(w)
-	get_viewport().set_input_as_handled()
+	_consume_event()
 	queue_redraw()
 
 func _on_release(index: int) -> void:
@@ -312,7 +328,7 @@ func _on_release(index: int) -> void:
 			if _touch_widget[k] == "handbrake":
 				_handbrake_down = true
 		handbrake = _handbrake_down
-	get_viewport().set_input_as_handled()
+	_consume_event()
 	queue_redraw()
 
 func _update_wheel(x: float) -> void:

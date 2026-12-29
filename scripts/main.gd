@@ -191,11 +191,13 @@ func _setup_touch_ui() -> void:
 	if _menu_btn != null:
 		_menu_btn.visible = false
 	if _keys_btn != null:
-		# Top-left on touch UI: the top-right belongs to the iOS CAMERA / MENU buttons.
-		_keys_btn.anchor_left = 0.0
-		_keys_btn.anchor_right = 0.0
-		_keys_btn.offset_left = 16.0
-		_keys_btn.offset_right = 150.0
+		# Top-centre on touch UI: the left holds the HUD, the right the CAMERA / MENU buttons.
+		_keys_btn.anchor_left = 0.5
+		_keys_btn.anchor_right = 0.5
+		_keys_btn.offset_left = -60.0
+		_keys_btn.offset_right = 60.0
+		_keys_btn.offset_top = 16.0
+		_keys_btn.offset_bottom = 56.0
 		_keys_btn.text = "设置"
 	_ios_ui = IosControls.new()
 	root.add_child(_ios_ui)
@@ -236,7 +238,8 @@ func _setup_track() -> void:
 		child.queue_free()
 	var tris := 0
 	var t0 := Time.get_ticks_msec()
-	if not OS.has_feature("mobile"):
+	var force_physics_visual: bool = "--physics-visual" in OS.get_cmdline_args() or "--physics-visual" in OS.get_cmdline_user_args()
+	if not OS.has_feature("mobile") and not force_physics_visual:
 		tris = int(car.build_track_kn5_visual(track_node))
 	if tris > 0:
 		print("track visual: kn5 %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
@@ -315,7 +318,8 @@ func _process(delta: float) -> void:
 		var st: Dictionary = car.get_state()
 		if not st.is_empty():
 			if _audio:
-				_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)))
+				_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)),
+					float(st.get("slip", 0.0)), bool(st.get("on_track", true)))
 			if _hud_draw:
 				_hud_draw.set_state(st)
 			if _ios_ui != null:

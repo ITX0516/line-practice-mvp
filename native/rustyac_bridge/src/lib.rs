@@ -27,7 +27,7 @@ use godot::builtin::{
     Basis, Color, GString, PackedInt32Array, PackedVector3Array, Quaternion, StringName, Transform3D, VarArray,
     VarDictionary, Variant, Vector3,
 };
-use godot::classes::base_material_3d::CullMode;
+use godot::classes::base_material_3d::{CullMode, ShadingMode};
 use godot::classes::mesh::PrimitiveType;
 use godot::classes::{ArrayMesh, MeshInstance3D, Node, Node3D, StandardMaterial3D};
 use godot::obj::NewGd;
@@ -367,29 +367,29 @@ impl Sim {
 fn surface_color(key: &str) -> Color {
     let k = key.to_ascii_uppercase();
     if k.contains("BLUE") {
-        Color::from_rgb(0.16, 0.27, 0.55)
+        Color::from_rgb(0.24, 0.38, 0.68)
     } else if k.contains("GREEN") && k.starts_with("ASPH") {
-        Color::from_rgb(0.15, 0.42, 0.22)
+        Color::from_rgb(0.22, 0.52, 0.30)
     } else if k.contains("RED") && k.starts_with("ASPH") {
-        Color::from_rgb(0.58, 0.16, 0.16)
+        Color::from_rgb(0.68, 0.22, 0.22)
     } else if k.contains("VIOLET") {
-        Color::from_rgb(0.42, 0.25, 0.55)
+        Color::from_rgb(0.52, 0.32, 0.66)
     } else if k.starts_with("ASPH") || k.contains("ROAD") || k.contains("PIT") {
-        Color::from_rgb(0.17, 0.17, 0.18)
+        Color::from_rgb(0.30, 0.31, 0.34)
     } else if k.contains("KERB") || k.contains("CURB") {
-        Color::from_rgb(0.72, 0.2, 0.15)
+        Color::from_rgb(0.82, 0.22, 0.18)
     } else if k.contains("GRASS") || k.starts_with("GRS") {
-        Color::from_rgb(0.18, 0.38, 0.16)
+        Color::from_rgb(0.24, 0.47, 0.20)
     } else if k.contains("SAND") || k.contains("DIRT") {
-        Color::from_rgb(0.62, 0.56, 0.42)
+        Color::from_rgb(0.70, 0.62, 0.45)
     } else if k.contains("WALL") || k.contains("CONCR") || k.contains("BLOCK") || k.contains("OUT") || k.contains("CRP") {
-        Color::from_rgb(0.56, 0.57, 0.59)
+        Color::from_rgb(0.66, 0.67, 0.70)
     } else if k.contains("CARPET") {
-        Color::from_rgb(0.25, 0.3, 0.45)
+        Color::from_rgb(0.32, 0.38, 0.54)
     } else if k.contains("GRILLE") || k.contains("GUTTER") {
-        Color::from_rgb(0.36, 0.36, 0.38)
+        Color::from_rgb(0.44, 0.44, 0.47)
     } else {
-        Color::from_rgb(0.42, 0.43, 0.45)
+        Color::from_rgb(0.48, 0.49, 0.53)
     }
 }
 
@@ -549,9 +549,10 @@ impl RustyACCar {
             mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays);
             let mut mat = StandardMaterial3D::new_gd();
             mat.set_albedo(group.color);
-            mat.set_roughness(0.95);
-            mat.set_specular(0.15);
-            mat.set_metallic(0.0);
+            // Coloured surface map for the phone (no track textures): unshaded, so the
+            // physics meshes read clearly whatever way their normals point and without
+            // shadow acne from double-sided geometry.
+            mat.set_shading_mode(ShadingMode::UNSHADED);
             mat.set_cull_mode(CullMode::DISABLED);
             let mut mi = MeshInstance3D::new_alloc();
             mi.set_name(&StringName::from(format!("Surface_{key}").as_str()));

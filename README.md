@@ -12,7 +12,7 @@
   - 坐标：**AC 的 +X 是车头朝向时的左侧**（用 AC 自己的 kn5 验证：`WHEEL_LF` 在 +X，前轮在 +Z），Godot 是 +X 右、-Z 前，所以 X 和 Z 一起翻（绕 Y 转 180°，纯旋转不镜像）：`(x,y,z) → (-x,y,-z)`；早期只翻 Z 导致整张 Spa 和车左右镜像、贴图文字反了，已修正。AC 的 `steer` +1 = 车右，和本扩展 API 同号，直接透传。
 - 地面（两种）：
   - **真实 AC 赛道（默认）**：自动找 AC 安装里的 `content/tracks/spa`（Spa-Francorchamps，6946 m），用 rustyAC 自己的 `Track` 载入——**路面物理就是游戏原版数据**：物理网格（3.kn5 的 455 个网格、588,295 三角形）、`surfaces.ini` 表面（沥青 ASPH-SPA_*、路肩 KERB、草地 GRASS、砂石 SAND、墙 WALL…每个网格带自己的 `SurfaceDef`）、护栏碰撞、计时线；`load_car` 用 `TrackGround` 当轮胎射线地面并 `set_track` 让碰撞通道去撞赛道网格，发车点取赛道 `START` 车位。可用 `RUSTYAC_TRACK` / `--track=` 换别的 AC 赛道，`--no-track` 强制用椭圆地面。
-  - **赛道画面（桌面）**：读赛道 `models.ini` 里的 kn5 视觉模型连贴图导入：1,511,075 三角形、93 个材质、68 张贴图（DDS 的 DXT1/DXT3/DXT5 直接以压缩格式交给 GPU，未压缩 BGRA 转 RGBA，PNG/JPG 也支持），约 0.7 s 建完。处理：① `ksGrass` 草叶公告板（约 97 万三角形，贴图只是遮罩）跳过；② 与物理网格同套的 `3.kn5`（barriers，455 节点、1 个图集材质，AC 用专用着色器画）跳过；③ `ksMultilayer` 材质（`top-ext`、`road-ext-tile`、`CURB_B`）在 CPU 上按 txMask 的 R/G/B/A 通道把 txDetailR/G/B/A 混合到底图（自带 DXT1/3/5 解码）；④ CSP 的远景地形盖板 `top-ext`（半径 9 km 的大平面，直接画会是一滩深绿盖住整条路）跳过。不透明表面双面渲染，透明/镂空表面按 kn5 的 alpha 标志处理。手机端没有赛道视觉 kn5（441 MB 太大），用按表面上色的物理网格（588,295 三角形 / 21 个表面）。
+  - **赛道画面（桌面）**：读赛道 `models.ini` 里的 kn5 视觉模型连贴图导入：1,511,075 三角形、93 个材质、68 张贴图（DDS 的 DXT1/DXT3/DXT5 直接以压缩格式交给 GPU，未压缩 BGRA 转 RGBA，PNG/JPG 也支持），约 0.7 s 建完。处理：① `ksGrass` 草叶公告板（约 97 万三角形，贴图只是遮罩）跳过；② 与物理网格同套的 `3.kn5`（barriers，455 节点、1 个图集材质，AC 用专用着色器画）跳过；③ `ksMultilayer` 材质（`top-ext`、`road-ext-tile`、`CURB_B`）在 CPU 上按 txMask 的 R/G/B/A 通道把 txDetailR/G/B/A 混合到底图（自带 DXT1/3/5 解码）；④ CSP 的远景地形盖板 `top-ext`（半径 9 km 的大平面，直接画会是一滩深绿盖住整条路）跳过。不透明表面双面渲染，透明/镂空表面按 kn5 的 alpha 标志处理。手机端没有赛道视觉 kn5（441 MB 太大），用按表面类型上色的物理网格（588,295 三角形 / 21 个表面，无光照材质：灰沥青、红路肩、绿草地、浅灰墙/看台，未匹配表面 37 个用中性灰）。
   - **赛车画面（桌面）**：读车辆文件夹里的主 kn5（如 `porsche_911_gt3_r.kn5`，297,581 三角形、56 材质、20 贴图，约 0.06 s），车漆/玻璃材质更亮（roughness 0.42、specular 0.5、metallic 0.15），不透明材质背面剔除（驾驶舱里能看到内饰）；读不到时退回方块车。场景开启方向光阴影、程序天空和 4x MSAA。
   - **椭圆地面（找不到赛道时的后备）**：桥里自己实现的 `OvalGround`（AC 的 `RayTrackCollisionProvider`），平面 y=0，椭圆沥青环（半径 55/35 m、半宽 5 m，与 `scripts/track_builder.gd` 一致）；环外是 AC 原版 `[GRASS]` 表面（抓地 0.6、脏污、颠簸）。
 - 车辆数据从你自己电脑上的 Assetto Corsa 安装读取（`content/cars/<model>/data`，`data.acd` 由 rustyAC 原地解密），**本仓库不包含任何 Kunos / Assetto Corsa 资源**。查找顺序：环境变量 `RUSTYAC_CAR_DATA` → `res://car_data/<model>/data`（已 gitignore，可放自己的副本）→ `AC_ROOT` → Steam 库里的 `steamapps/common/assettocorsa`。
@@ -121,6 +121,19 @@ cargo run --release --example prebuild_ai_grid -- <track folder>
 - **输入曲线**：照搬 `ac_map_touch`——转向死区 0.02、expo 0.25；油门/刹车死区 0.02、expo 0.10；触屏转向直通物理层（不经过键盘斜坡和手柄辅助），桥里新增 `set_controls_direct`。
 - **布局**：按 iOS 的 390 pt 参考高度等比缩放并避开屏幕安全区（刘海/挖孔）；触屏时旧的 ◀▶/油门/刹车按钮和 AC 底部 HUD 隐藏，桌面仍保留。
 - 设置默认值同 iOS `ACSettings`（灵敏度 1.0、死区 0.02、按钮缩放 1.0、HUD 开），存在 `user://touch_ui.cfg`。
+- HUD 放在左上角（顶部居中会挡路），计时面板紧贴其下；「设置」按钮挪到顶部中间。`CAMERA` 在追尾 / 引擎盖第一人称之间切换。
+- 手机端触摸事件会和模拟鼠标事件同时到达，鼠标事件在收到触摸后 1 秒内被忽略，避免按钮被触发两次（之前 CAMERA 会连切两次看起来像没反应）。
+
+## 声音（真实 AC 采样）
+
+`scripts/engine_audio.gd` 用的是保时捷 911 GT3 R 在 AC 原版音效库里的真实采样：AC 的 `sfx/ks_porsche_911_gt3_r_2016.bank` 是 FMOD Studio bank，里面的 62 个采样以 PCM16 存在 FSB5 容器里；用 `python-fsb5` 解出 PCM，再用 ffmpeg 转成 32 kHz 立体声 OGG（共约 0.6 MB）放进 `sounds/engine/`：
+
+- 油门开：`idle`、`onlow`、`onmid`、`onhigh`、`onveryhigh`
+- 松油/拖档：`offlow`、`offmid`、`offhigh`
+- 轮胎打滑：`skid`（`slip > 1.05` 或压草时淡入）
+
+播放：每层一个循环 `AudioStreamPlayer`，按 rpm 在相邻层之间线性交叉淡入淡出，音高按 `rpm / 该层 rpm` 调整；油门决定 on/off 两组权重；rpm、油门、滑移都做平滑，不爆音。真实 AC 音效在 Android 上没法直接用（FMOD 运行库不在 APK 里），这是从原版 bank 里直接抽出来的采样，再由 Godot 混音。
+
 
 ## 安卓（GitHub Actions 打包，统一签名）
 

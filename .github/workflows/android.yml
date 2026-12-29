@@ -126,9 +126,10 @@ jobs:
           ]
           missing = [n for n in need if n not in names]
           scripts = [n for n in names if n.startswith("assets/scripts/")]
+          sounds = [n for n in names if n.startswith("assets/sounds/engine/")]
           stray_zip = [n for n in names if n.endswith("spa_pack.zip")]
-          print("APK entries:", len(names), "scripts:", len(scripts), "missing:", missing, "stray zip:", stray_zip)
-          if missing or not scripts or stray_zip:
+          print("APK entries:", len(names), "scripts:", len(scripts), "sounds:", len(sounds), "missing:", missing, "stray zip:", stray_zip)
+          if missing or not scripts or len(sounds) < 9 or stray_zip:
               sys.exit("APK is incomplete")
           EOF
           # Every APK must carry the same signer (unified signature, upgrades install over).
