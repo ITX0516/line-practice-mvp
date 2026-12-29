@@ -11,17 +11,42 @@ func _initialize() -> void:
 func _run() -> int:
 	var ac_track := "D:/steam/steamapps/common/assettocorsa/content/tracks/spa"
 	var out_dir := "res://track_data/spa_visual"
+	# Quality tiers:
+	#   lite: near-track surfaces full detail, far props simplified, road textures 1024 / rest 512
+	#   perf: complete geometry (no drops, no simplification), textures 256 (road 512)
+	#   full: complete geometry, original textures (no resizing)
+	var mode := "lite"
 	var ratio := 0.2
-	var max_tex := 256
+	var max_tex := 512
+	var big_tex := 1024
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--track="):
 			ac_track = a.substr(8)
 		elif a.begins_with("--out="):
 			out_dir = a.substr(6)
+		elif a.begins_with("--mode="):
+			mode = a.substr(7)
 		elif a.begins_with("--ratio="):
 			ratio = float(a.substr(8))
 		elif a.begins_with("--tex="):
 			max_tex = int(a.substr(6))
+		elif a.begins_with("--bigtex="):
+			big_tex = int(a.substr(9))
+	var keep_all := false
+	if mode == "perf":
+		ratio = 1.0
+		max_tex = 256
+		big_tex = 512
+		keep_all = true
+		if out_dir == "res://track_data/spa_visual":
+			out_dir = "res://track_data/spa_visual_perf"
+	elif mode == "full":
+		ratio = 1.0
+		max_tex = 0
+		big_tex = 0
+		keep_all = true
+		if out_dir == "res://track_data/spa_visual":
+			out_dir = "res://track_data/spa_visual_full"
 	var abs_out := ProjectSettings.globalize_path(out_dir)
 	DirAccess.make_dir_recursive_absolute(abs_out.path_join("mesh"))
 	DirAccess.make_dir_recursive_absolute(abs_out.path_join("tex"))
@@ -76,9 +101,9 @@ func _run() -> int:
 			if lname.contains(k):
 				drop = true
 				break
-		if drop:
+		if drop and not keep_all:
 			continue
-		if not keep and ratio < 0.999 and indices.size() / 3 > 400:
+		if not keep_all and not keep and ratio < 0.999 and indices.size() / 3 > 400:
 			var s: Dictionary = bridge.simplify_mesh(verts, normals, uvs, indices, ratio)
 			verts = s["verts"]
 			normals = s["normals"]
@@ -135,9 +160,15 @@ func _run() -> int:
 						img.decompress()
 					var w := img.get_width()
 					var h := img.get_height()
-					if w > max_tex or h > max_tex:
-						var sc := float(max_tex) / float(maxi(w, h))
-						img.resize(maxi(int(w * sc), 1), maxi(int(h * sc), 1), Image.INTERPOLATE_BILINEAR)
+					var big := false
+					for bk in ["asph", "road", "line", "kerb", "curb", "groove", "grass"]:
+						if lname.contains(bk):
+							big = true
+							break
+					var lim := big_tex if big else max_tex
+					if lim > 0 and (w > lim or h > lim):
+						var sc := float(lim) / float(maxi(w, h))
+						img.resize(maxi(int(w * sc), 1), maxi(int(h * sc), 1), Image.INTERPOLATE_LANCZOS)
 					var png := img.save_png_to_buffer()
 					var key := "%d_%d" % [png.size(), hash(png)]
 					if not tex_hash.has(key):
@@ -161,6 +192,7 @@ func _run() -> int:
 	manifest.set_value("info", "tris", total_tris)
 	manifest.set_value("info", "ratio", ratio)
 	manifest.set_value("info", "tex", max_tex)
+	manifest.set_value("info", "mode", mode)
 	var merr := manifest.save(abs_out.path_join("manifest.cfg"))
 	print("EXPORT done in %d ms: meshes=%d tris=%d (raw %d, %.0f%%) textures=%d mesh_mb=%.1f manifest_err=%d" % [
 		Time.get_ticks_msec() - t1, mesh_idx, total_tris, raw_tris, 100.0 * float(total_tris) / maxf(float(raw_tris), 1.0), tex_count,

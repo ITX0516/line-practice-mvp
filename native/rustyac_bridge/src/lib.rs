@@ -28,7 +28,7 @@ use godot::builtin::{
     Basis, Color, GString, PackedByteArray, PackedInt32Array, PackedVector2Array, PackedVector3Array, Quaternion, StringName,
     Transform3D, VarArray, VarDictionary, Variant, Vector2, Vector3,
 };
-use godot::classes::base_material_3d::{CullMode, ShadingMode, TextureParam, Transparency};
+use godot::classes::base_material_3d::{CullMode, ShadingMode, TextureFilter, TextureParam, Transparency};
 use godot::classes::mesh::PrimitiveType;
 use godot::classes::{ArrayMesh, Image, ImageTexture, MeshInstance3D, Node, Node3D, StandardMaterial3D};
 use godot::obj::NewGd;
@@ -994,6 +994,8 @@ impl RustyACCar {
         mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays);
         let mut mat = StandardMaterial3D::new_gd();
         mat.set_cull_mode(CullMode::DISABLED);
+        // Sharper road/kerb textures at grazing angles (big win for the track look).
+        mat.set_texture_filter(TextureFilter::LINEAR_WITH_MIPMAPS_ANISOTROPIC);
         if unshaded {
             mat.set_shading_mode(ShadingMode::UNSHADED);
             mat.set_albedo(Color::from_rgba(color.r, color.g, color.b, alpha));

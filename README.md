@@ -139,6 +139,20 @@ cargo run --release --example prebuild_ai_grid -- <track folder>
 
 `CAMERA` 按钮 / `C` 键 / 手柄 `Y` 按 AC 的 F1 顺序循环；触屏新增 `RESET` 按钮（回到最后一次在有效赛道表面的位置），**不自动复位**；赛道物理网格之外由 `SafeTrackGround` 在最后有效高度兜一层草地，冲出去也不会掉出地图；车模按 `car.ini` 的 `GRAPHICS_OFFSET / GRAPHICS_PITCH_ROTATION` 摆放；车窗玻璃（ksWindscreen / glass / window）半透明，座舱和 Dash 视角能透过风挡看路。
 
+## 画质与赛道三档（主界面「画质」）
+
+主界面可选赛道视觉档位，存在 `user://quality.cfg`：
+
+| 档位 | 内容 | 体积 | 三角形 |
+|---|---|---|---|
+| 精简版（默认，内置） | 赛道附近全精度（路面/路肩/护栏/挡板/围栏/树/灌木/草地/砂石/线/沟槽），远处大件道具 meshopt 简化 20%，观众/车辆等不导出；路面/路肩/草地贴图 1024，其余 512 | 59 MB | 691,028 |
+| 性能版（内置） | 完整导入（93 个材质组全部保留，不简化不删除），贴图降到 256（路面等 512） | 86 MB | 1,511,075 |
+| 完整版（需自行导入） | 完整导入 + 原版贴图不缩放（约 250 MB）；把 `tools/export_spa_visual.gd --mode=full` 的输出放到 `Android/data/com.linepractice.mvp/files/track_data/spa_visual_full/`（或 `res://track_data/spa_visual_full/`）后主界面可选 | ~250 MB | 1,511,075 |
+
+导出命令：`godot --headless --path . -s tools/export_spa_visual.gd -- --mode=lite|perf|full`（lite 输出 `spa_visual`，perf 输出 `spa_visual_perf`，full 输出 `spa_visual_full`）。
+
+画面设置（v0.8.0）：`shaders/sky.gdshader` 程序天空（渐变 + 云 + 太阳）、ACES 色调映射、暖色阳光 + PSSM 2 级阴影、距离雾（空气透视）、轻微 glow 与饱和度/对比度调整；赛道与车模材质开启各向异性过滤 + mipmap，路面贴图提升到 1024。
+
 ## 手机操作层（移植自 rustyAC 的 iOS 版）
 
 `scripts/ios_controls.gd` 按 [native-Asseto-Corsa-ipa](https://github.com/veipkoderkrutoi/native-Asseto-Corsa-ipa)（rustyAC 物理的 iOS 移植版）的 `ios/GameViewController.m`、`core/ac_pal_bridge.c`、`ios/ACSettings.m` 逐项移植，手机 / 触屏上自动启用（桌面加 `--touch-ui` 可预览）：

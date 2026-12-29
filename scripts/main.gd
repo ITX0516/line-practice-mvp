@@ -299,9 +299,14 @@ func _setup_track() -> void:
 	if kn5_visual:
 		tris = int(car.build_track_kn5_visual(track_node))
 	if tris <= 0 and car.has_method("build_track_pack_visual"):
-		tris = int(car.build_track_pack_visual(track_node))
+		var pack_map := {"lite": "spa_visual", "perf": "spa_visual_perf", "full": "spa_visual_full"}
+		var pack_name: String = pack_map.get(Game.track_quality, "spa_visual")
+		tris = int(car.build_track_pack_visual(track_node, pack_name))
+		if tris <= 0 and pack_name != "spa_visual":
+			Log.info("track visual: %s pack not found, falling back to lite" % pack_name)
+			tris = int(car.build_track_pack_visual(track_node, "spa_visual"))
 		if tris > 0:
-			print("track visual: pack %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
+			print("track visual: pack %s %d tris in %d ms" % [pack_name, tris, Time.get_ticks_msec() - t0])
 	if tris <= 0:
 		tris = int(car.build_track_visual(track_node))
 		print("track visual: physics meshes %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])

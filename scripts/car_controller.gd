@@ -471,13 +471,15 @@ func build_track_visual(node: Node) -> int:
 ## The compact real track visual pack (track_data/spa_visual: AC Spa's kn5 models simplified
 ## with meshopt to ~25 % triangles, textures downscaled to 256 px). Copied to user:// once
 ## (rustyAC reads real files) and built with the bridge. Returns triangles, 0 without a pack.
-func build_track_pack_visual(node: Node) -> int:
-	var res_dir := "res://track_data/spa_visual"
-	if not FileAccess.file_exists(res_dir.path_join("manifest.cfg")):
+func build_track_pack_visual(node: Node, pack_name: String = "spa_visual") -> int:
+	var res_dir := "res://track_data/" + pack_name
+	var dir := "user://track_data/" + pack_name
+	var has_res := FileAccess.file_exists(res_dir.path_join("manifest.cfg"))
+	var has_user := FileAccess.file_exists(dir.path_join("manifest.cfg"))
+	if not has_res and not has_user:
 		return 0
-	var dir := "user://track_data/spa_visual"
 	var marker := dir.path_join(".ready")
-	if not FileAccess.file_exists(marker):
+	if has_res and not FileAccess.file_exists(marker):
 		var t0 := Time.get_ticks_msec()
 		var files: Array[String] = []
 		_collect_files(res_dir, "", files)

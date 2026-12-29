@@ -21,6 +21,7 @@ var _pad
 var _difficulty_opt: OptionButton
 var _car_opt: OptionButton
 var _track_opt: OptionButton
+var _quality_opt: OptionButton
 var _start_btn: Button
 var _status_label: Label
 var _panel
@@ -32,6 +33,9 @@ var _ac_root := ""
 var _loading := false
 
 func _ready() -> void:
+	var qcfg := ConfigFile.new()
+	if qcfg.load("user://quality.cfg") == OK:
+		Game.track_quality = str(qcfg.get_value("track", "quality", Game.track_quality))
 	_controls = Controls.new()
 	_controls.load_file()
 	_pad = Gamepad.new()
@@ -137,6 +141,26 @@ func _build_ui() -> void:
 	_track_opt.item_selected.connect(_on_track_selected)
 	row3.add_child(_track_opt)
 	v.add_child(row3)
+	# Track visual quality: lite (bundled), perf (bundled), full (imported separately).
+	var row3b := HBoxContainer.new()
+	row3b.add_child(_fixed(_label("画质", 20), 120))
+	_quality_opt = OptionButton.new()
+	_quality_opt.custom_minimum_size = Vector2(420, 44)
+	_quality_opt.add_theme_font_size_override("font_size", 20)
+	_quality_opt.add_item("精简版（赛道附近全精度，远处简化）")
+	_quality_opt.add_item("性能版（完整模型，贴图降分辨率）")
+	_quality_opt.add_item("完整版（完整模型+原版贴图，需自行导入）")
+	if not _quality_available("full"):
+		_quality_opt.set_item_disabled(2, true)
+	var qnames := ["lite", "perf", "full"]
+	_quality_opt.selected = maxi(qnames.find(Game.track_quality), 0)
+	if not _quality_available(Game.track_quality):
+		_quality_opt.selected = 0
+		Game.track_quality = "lite"
+	_quality_opt.item_selected.connect(_on_quality_selected)
+	row3b.add_child(_quality_opt)
+	v.add_child(row3b)
+	v.add_child(_label("精简版 69 万三角形 / 性能版 151 万三角形（贴图 256/512）/ 完整版同性能版但用原版贴图（约 250 MB，放 user://track_data/spa_visual_full）", 13, Color(0.65, 0.68, 0.72)))
 	v.add_child(_spacer(10))
 	_start_btn = Button.new()
 	_start_btn.text = "开始练习"
@@ -292,6 +316,21 @@ func _on_difficulty_selected(index: int) -> void:
 func _on_car_selected(index: int) -> void:
 	if index >= 0 and index < _car_models.size():
 		Game.car_model = _car_models[index]
+
+func _quality_available(q: String) -> bool:
+	var map := {"lite": "spa_visual", "perf": "spa_visual_perf", "full": "spa_visual_full"}
+	var name_: String = map.get(q, "spa_visual")
+	for root in ["res://track_data/", "user://track_data/"]:
+		if FileAccess.file_exists(String(root).path_join(name_).path_join("manifest.cfg")):
+			return true
+	return false
+
+func _on_quality_selected(index: int) -> void:
+	Game.track_quality = ["lite", "perf", "full"][clampi(index, 0, 2)]
+	var cfg := ConfigFile.new()
+	cfg.load("user://quality.cfg")
+	cfg.set_value("track", "quality", Game.track_quality)
+	cfg.save("user://quality.cfg")
 
 func _on_track_selected(index: int) -> void:
 	if index == 0 and _spa_available():

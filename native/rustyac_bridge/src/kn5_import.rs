@@ -15,7 +15,7 @@ use godot::builtin::{
     PackedByteArray, PackedInt32Array, PackedVector2Array, PackedVector3Array, StringName, VarArray,
     Variant, Vector2, Vector3,
 };
-use godot::classes::base_material_3d::{CullMode, TextureParam, Transparency};
+use godot::classes::base_material_3d::{TextureFilter, CullMode, TextureParam, Transparency};
 use godot::classes::image::Format as ImageFormat;
 use godot::classes::mesh::PrimitiveType;
 use godot::classes::{ArrayMesh, Image, ImageTexture, MeshInstance3D, Node, StandardMaterial3D};
@@ -152,6 +152,7 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         // its physics-derived meshes do not all share one winding). Alpha-blended /
         // alpha-tested cards are always two-sided.
         mat.set_cull_mode(if m.alpha_blend_mode == 0 && !m.alpha_tested { opaque_cull } else { CullMode::DISABLED });
+        mat.set_texture_filter(TextureFilter::LINEAR_WITH_MIPMAPS_ANISOTROPIC);
         // Car paint / glass is glossier than track surfaces.
         mat.set_roughness(if glossy { 0.42 } else { 0.9 });
         mat.set_specular(if glossy { 0.5 } else { 0.15 });

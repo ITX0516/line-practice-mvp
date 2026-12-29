@@ -125,6 +125,8 @@ jobs:
               "assets/track_data/spa_visual/manifest.cfg",
               "assets/track_data/spa_visual/mesh/m000.bin",
               "assets/track_data/spa_visual/tex/t000.tex",
+              "assets/track_data/spa_visual_perf/manifest.cfg",
+              "assets/track_data/spa_visual_perf/mesh/m000.bin",
               "assets/car_data/ks_porsche_911_gt3_r_2016/data.acd",
               "assets/car_data/ks_porsche_911_gt3_r_2016/porsche_911_gt3_r.kn5",
           ]
