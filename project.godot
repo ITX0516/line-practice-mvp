@@ -12,7 +12,7 @@ config_version=5
 
 config/name="Line Practice MVP"
 config/description="Mobile line-practice MVP: a trimmed rustyAC (Assetto Corsa 1:1) physics port on Godot/Android. Car physics runs in the RustyACCar GDExtension at 333 Hz; personal build with bundled car data and a compact Spa pack."
-config/version="0.7.1"
+config/version="0.7.2"
 run/main_scene="res://scenes/menu.tscn"
 config/features=PackedStringArray("4.8", "Mobile")
 config/icon="res://icon.svg"

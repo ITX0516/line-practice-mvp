@@ -14,6 +14,7 @@ extends Control
 
 signal camera_pressed
 signal menu_pressed
+signal reset_pressed
 signal auto_toggled(on: bool)
 
 const CFG_PATH := "user://touch_ui.cfg"
@@ -50,6 +51,7 @@ var _r_gear_dn := Rect2()
 var _r_gear_up := Rect2()
 var _r_handbrake := Rect2()
 var _r_auto := Rect2()
+var _r_reset := Rect2()
 var _r_camera := Rect2()
 var _r_menu := Rect2()
 var _r_hud := Rect2()
@@ -197,6 +199,7 @@ func _layout() -> void:
 	_r_gear_up = Rect2(gas_x, pedal_y - 42.0 * u, pedal_w, 34.0 * u)
 	_r_handbrake = Rect2(_r_wheel.end.x + 14.0 * u, h - sb - 14.0 * u - 52.0 * sc * u, 104.0 * sc * u, 52.0 * sc * u)
 	_r_auto = Rect2(_r_handbrake.position.x, _r_handbrake.position.y - 40.0 * u, 118.0 * u, 34.0 * u)
+	_r_reset = Rect2(_r_handbrake.end.x + 8.0 * u, _r_handbrake.position.y, 92.0 * u, 52.0 * sc * u)
 	_r_camera = Rect2(w - sr - 10.0 * u - 68.0 * u, st + 8.0 * u, 68.0 * u, 32.0 * u)
 	_r_menu = Rect2(_r_camera.position.x - 8.0 * u - 62.0 * u, st + 8.0 * u, 62.0 * u, 32.0 * u)
 	# HUD on the left edge (top centre blocked the road view); timing panel right below it.
@@ -241,7 +244,7 @@ func _widget_at(pos: Vector2) -> String:
 	_layout()
 	for item in [
 		["menu", _r_menu], ["camera", _r_camera], ["auto", _r_auto],
-		["handbrake", _r_handbrake], ["gear_up", _r_gear_up], ["gear_dn", _r_gear_dn],
+		["handbrake", _r_handbrake], ["reset", _r_reset], ["gear_up", _r_gear_up], ["gear_dn", _r_gear_dn],
 	]:
 		if (item[1] as Rect2).has_point(pos):
 			return item[0]
@@ -292,6 +295,9 @@ func _on_press(index: int, pos: Vector2) -> void:
 		"menu":
 			_pressed_btn[index] = w
 			menu_pressed.emit()
+		"reset":
+			_pressed_btn[index] = w
+			reset_pressed.emit()
 	handbrake = _handbrake_down
 	_consume_event()
 	queue_redraw()
@@ -411,6 +417,7 @@ func _draw() -> void:
 	_draw_button(_r_gear_up, "GEAR +", u, _btn_pressed("gear_up"))
 	_draw_button(_r_handbrake, "HANDBRAKE", u, _handbrake_down)
 	_draw_button(_r_auto, "AUTO" if auto_gearbox else "MANUAL", u, _btn_pressed("auto"))
+	_draw_button(_r_reset, "RESET", u, _btn_pressed("reset"))
 	_draw_button(_r_camera, "CAMERA", u, _btn_pressed("camera"))
 	_draw_button(_r_menu, "MENU", u, _btn_pressed("menu"))
 	# ---- HUD ----

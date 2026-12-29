@@ -24,17 +24,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use godot::builtin::{
-    Basis, Color, GString, PackedInt32Array, PackedVector3Array, Quaternion, StringName, Transform3D, VarArray,
-    VarDictionary, Variant, Vector3,
+    Basis, Color, GString, PackedByteArray, PackedInt32Array, PackedVector2Array, PackedVector3Array, Quaternion, StringName,
+    Transform3D, VarArray, VarDictionary, Variant, Vector2, Vector3,
 };
-use godot::classes::base_material_3d::{CullMode, ShadingMode};
+use godot::classes::base_material_3d::{CullMode, ShadingMode, TextureParam, Transparency};
 use godot::classes::mesh::PrimitiveType;
-use godot::classes::{ArrayMesh, MeshInstance3D, Node, Node3D, StandardMaterial3D};
+use godot::classes::{ArrayMesh, Image, ImageTexture, MeshInstance3D, Node, Node3D, StandardMaterial3D};
 use godot::obj::NewGd;
 use godot::prelude::*;
 
 use rustyac_physics::car::vanilla_car::{ScriptedDevice, VanillaCar};
 use rustyac_physics::car::ChassisEnvironment;
+use rustyac_physics::data::ini::IniReader;
 use rustyac_physics::track::{Track, TrackGround};
 use rustyac_physics::tyre::{RayCastResult, RayTrackCollisionProvider, SurfaceDef};
 use rustyac_physics::vecmath::{Mat44f, Vec3f};
@@ -383,14 +384,70 @@ fn surface_color(key: &str) -> Color {
     } else if k.contains("SAND") || k.contains("DIRT") {
         Color::from_rgb(0.70, 0.62, 0.45)
     } else if k.contains("WALL") || k.contains("CONCR") || k.contains("BLOCK") || k.contains("OUT") || k.contains("CRP") {
-        Color::from_rgb(0.66, 0.67, 0.70)
+        Color::from_rgb(0.54, 0.55, 0.58)
     } else if k.contains("CARPET") {
         Color::from_rgb(0.32, 0.38, 0.54)
     } else if k.contains("GRILLE") || k.contains("GUTTER") {
-        Color::from_rgb(0.44, 0.44, 0.47)
+        Color::from_rgb(0.40, 0.40, 0.43)
     } else {
-        Color::from_rgb(0.48, 0.49, 0.53)
+        Color::from_rgb(0.42, 0.43, 0.46)
     }
+}
+
+/// AC's native camera definitions for the loaded car (rustyAC's `CarShape` + `DrivingCamera`
+/// sources: car.ini `[GRAPHICS] DRIVEREYES`, `BONNET_CAMERA_POS`, `BUMPER_CAMERA_POS`,
+/// `ON_BOARD_PITCH_ANGLE`, `BONNET_CAMERA_PITCH`, `BUMPER_CAMERA_PITCH`; dash_cam.ini
+/// `[DASH_CAM] POS`; car.ini `[BASIC] GRAPHICS_OFFSET` / `GRAPHICS_PITCH_ROTATION` for the
+/// model frame), converted to Godot local space (x right, y up, -z forward).
+fn build_camera_info(sim: &Sim, data: &Path) -> VarDictionary {
+    let mut info = VarDictionary::new();
+    let mut offset = [0.0f32; 3];
+    let mut gpitch = 0.0f32;
+    let mut eye_model = [0.0f32, 0.6, 0.0];
+    let mut eye_pitch = 0.0f32;
+    let mut bonnet = [0.0f32; 3];
+    let mut bumper = [0.0f32; 3];
+    let mut bonnet_pitch = 0.0f32;
+    let mut bumper_pitch = 0.0f32;
+    if let Ok(ini) = IniReader::load(&data.join("car.ini")) {
+        offset = ini.get_float3("BASIC", "GRAPHICS_OFFSET").unwrap_or([0.0; 3]);
+        gpitch = ini.get_float("BASIC", "GRAPHICS_PITCH_ROTATION").unwrap_or(0.0).to_radians();
+        eye_model = ini.get_float3("GRAPHICS", "DRIVEREYES").unwrap_or([0.0, 0.6, 0.0]);
+        eye_pitch = ini.get_float("GRAPHICS", "ON_BOARD_PITCH_ANGLE").unwrap_or(0.0).to_radians();
+        bonnet = ini.get_float3("GRAPHICS", "BONNET_CAMERA_POS").unwrap_or([0.0; 3]);
+        bumper = ini.get_float3("GRAPHICS", "BUMPER_CAMERA_POS").unwrap_or([0.0; 3]);
+        bonnet_pitch = ini.get_float("GRAPHICS", "BONNET_CAMERA_PITCH").unwrap_or(0.0).to_radians();
+        bumper_pitch = ini.get_float("GRAPHICS", "BUMPER_CAMERA_PITCH").unwrap_or(0.0).to_radians();
+    }
+    let mut dash = [0.0f32; 3];
+    if let Ok(ini) = IniReader::load(&data.join("dash_cam.ini")) {
+        dash = ini.get_float3("DASH_CAM", "POS").unwrap_or([0.0; 3]);
+    }
+    // model frame -> body axes: q' = Rx(pitch) * q + offset (AC axes) -> Godot local
+    let model_point = |q: [f32; 3]| -> Vector3 {
+        let (s, c) = gpitch.sin_cos();
+        let y = q[1] * c - q[2] * s;
+        let z = q[1] * s + q[2] * c;
+        Vector3::new(-(q[0] + offset[0]), y + offset[1], -(z + offset[2]))
+    };
+    info.set("eye", model_point(eye_model));
+    info.set("eye_pitch", eye_pitch as f64);
+    info.set("dash", model_point(dash));
+    info.set("bonnet", Vector3::new(-bonnet[0], bonnet[1], -bonnet[2]));
+    info.set("bonnet_pitch", bonnet_pitch as f64);
+    info.set("bumper", Vector3::new(-bumper[0], bumper[1], -bumper[2]));
+    info.set("bumper_pitch", bumper_pitch as f64);
+    info.set("onboard_fov", 54.0);
+    info.set("model_offset", Vector3::new(-offset[0], offset[1], -offset[2]));
+    info.set("model_pitch", (-gpitch) as f64);
+    // rear axle midpoint (hub world matrices -> body local -> Godot local)
+    let chassis = &sim.car.car;
+    let h2 = chassis.suspensions[2].get_hub_world_matrix(&chassis.core).m[3];
+    let h3 = chassis.suspensions[3].get_hub_world_matrix(&chassis.core).m[3];
+    let mid = Vec3f::new((h2[0] + h3[0]) * 0.5, (h2[1] + h3[1]) * 0.5, (h2[2] + h3[2]) * 0.5);
+    let local = chassis.core.world_to_local(chassis.body, &mid);
+    info.set("rear_axle", Vector3::new(-local.x, local.y, -local.z));
+    info
 }
 
 #[derive(GodotClass)]
@@ -406,6 +463,8 @@ struct RustyACCar {
     /// rustyAC's load report (meshes, triangles, timing split) and load time in ms.
     track_report: String,
     track_load_ms: i64,
+    /// AC's native camera data of the loaded car (car.ini / dash_cam.ini), Godot local space.
+    cam_info: VarDictionary,
 }
 
 #[godot_api]
@@ -700,9 +759,198 @@ impl RustyACCar {
         }
         sim.place(Vector3::ZERO, 0.0);
         sim.run_spawn();
+        self.cam_info = build_camera_info(&sim, Path::new(&path));
         godot_print!("car load: {} ms ({})", t0.elapsed().as_millis(), path);
         self.sim = Some(sim);
         GString::new()
+    }
+
+    /// AC's native camera definitions of the loaded car, in Godot local space (car Node3D):
+    /// `eye`/`eye_pitch`, `bonnet`/`bonnet_pitch`, `bumper`/`bumper_pitch`, `dash`,
+    /// `rear_axle`, `onboard_fov`, and the model placement `model_offset`/`model_pitch`
+    /// (car.ini `GRAPHICS_OFFSET` / `GRAPHICS_PITCH_ROTATION`). Empty without a car.
+    #[func]
+    fn get_camera_info(&self) -> VarDictionary {
+        self.cam_info.clone()
+    }
+
+    /// Simplifies a mesh with meshoptimizer (`meshopt::simplify`): returns `verts`, `normals`,
+    /// `uvs`, `indices` (compacted) and `tris`. Used by `tools/export_spa_visual.gd` to build
+    /// the phone's compact track visual pack. `ratio` 1.0 returns the mesh unchanged.
+    #[func]
+    fn simplify_mesh(
+        &self,
+        verts: PackedVector3Array,
+        normals: PackedVector3Array,
+        uvs: PackedVector2Array,
+        indices: PackedInt32Array,
+        ratio: f32,
+    ) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        let vs = verts.as_slice();
+        let ns = normals.as_slice();
+        let us = uvs.as_slice();
+        let idx = indices.as_slice();
+        let n = vs.len();
+        let unchanged = |out: &mut VarDictionary| {
+            out.set("verts", &Variant::from(verts.clone()));
+            out.set("normals", &Variant::from(normals.clone()));
+            out.set("uvs", &Variant::from(uvs.clone()));
+            out.set("indices", &Variant::from(indices.clone()));
+            out.set("tris", (idx.len() / 3) as i64);
+        };
+        if n == 0 || idx.len() < 3 || ratio >= 0.999 || idx.len() / 3 < 64 {
+            unchanged(&mut out);
+            return out;
+        }
+        // Interleaved 8 x f32 per vertex: position, normal, uv (meshopt reads the position at
+        // offset 0, stride 32).
+        let mut buf: Vec<f32> = Vec::with_capacity(n * 8);
+        for i in 0..n {
+            let p = vs[i];
+            let nn = ns.get(i).copied().unwrap_or(Vector3::new(0.0, 1.0, 0.0));
+            let uv = us.get(i).copied().unwrap_or(Vector2::ZERO);
+            buf.extend_from_slice(&[p.x, p.y, p.z, nn.x, nn.y, nn.z, uv.x, uv.y]);
+        }
+        let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 4) };
+        let adapter = match meshopt::VertexDataAdapter::new(bytes, 32, 0) {
+            Ok(a) => a,
+            Err(_) => {
+                unchanged(&mut out);
+                return out;
+            }
+        };
+        let ids: Vec<u32> = idx.iter().map(|&i| i.max(0) as u32).collect();
+        let target: usize = (((ids.len() as f32 * ratio) as usize) / 3 * 3).max(3);
+        let new_idx = meshopt::simplify(&ids, &adapter, target, 0.2, meshopt::SimplifyOptions::Permissive, None);
+        if new_idx.len() < 3 {
+            unchanged(&mut out);
+            return out;
+        }
+        let mut remap: Vec<i32> = vec![-1; n];
+        let mut ov: Vec<Vector3> = Vec::new();
+        let mut on: Vec<Vector3> = Vec::new();
+        let mut ou: Vec<Vector2> = Vec::new();
+        let mut oi: Vec<i32> = Vec::with_capacity(new_idx.len());
+        for &raw in &new_idx {
+            let old = raw as usize;
+            if old >= n {
+                continue;
+            }
+            let ni = if remap[old] < 0 {
+                let ni = ov.len() as i32;
+                remap[old] = ni;
+                ov.push(vs[old]);
+                on.push(ns.get(old).copied().unwrap_or(Vector3::new(0.0, 1.0, 0.0)));
+                ou.push(us.get(old).copied().unwrap_or(Vector2::ZERO));
+                ni
+            } else {
+                remap[old]
+            };
+            oi.push(ni);
+        }
+        out.set("verts", &Variant::from(PackedVector3Array::from(ov)));
+        out.set("normals", &Variant::from(PackedVector3Array::from(on)));
+        out.set("uvs", &Variant::from(PackedVector2Array::from(ou)));
+        let tris = (oi.len() / 3) as i64;
+        out.set("indices", &Variant::from(PackedInt32Array::from(oi)));
+        out.set("tris", tris);
+        out
+    }
+
+    /// Adds one mesh of the compact track visual pack (`LPM1` file written by
+    /// `tools/export_spa_visual.gd`) under `parent`: raw vertices/normals/uvs/indices and a
+    /// PNG texture (kept as `.tex` so Godot does not import it). Returns the triangle count.
+    #[func]
+    fn add_pack_mesh(
+        &self,
+        mut parent: Gd<Node>,
+        mesh_path: GString,
+        tex_path: GString,
+        color: Color,
+        alpha: f32,
+        unshaded: bool,
+    ) -> i64 {
+        let Ok(bytes) = std::fs::read(mesh_path.to_string()) else { return -1 };
+        if bytes.len() < 12 || &bytes[0..4] != b"LPM1" {
+            return -1;
+        }
+        let rd_u32 = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        let nv = rd_u32(4) as usize;
+        let ni = rd_u32(8) as usize;
+        let need = 12 + nv * 32 + ni * 4;
+        if bytes.len() < need || ni < 3 {
+            return -1;
+        }
+        let mut at = 12usize;
+        let mut read_f32s = |count: usize| -> Vec<f32> {
+            let mut v = Vec::with_capacity(count);
+            for _ in 0..count {
+                v.push(f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]));
+                at += 4;
+            }
+            v
+        };
+        let pos = read_f32s(nv * 3);
+        let nor = read_f32s(nv * 3);
+        let uvr = read_f32s(nv * 2);
+        let mut ov: Vec<Vector3> = Vec::with_capacity(nv);
+        let mut on: Vec<Vector3> = Vec::with_capacity(nv);
+        let mut ou: Vec<Vector2> = Vec::with_capacity(nv);
+        for i in 0..nv {
+            ov.push(Vector3::new(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]));
+            on.push(Vector3::new(nor[i * 3], nor[i * 3 + 1], nor[i * 3 + 2]));
+            ou.push(Vector2::new(uvr[i * 2], uvr[i * 2 + 1]));
+        }
+        let mut oi: Vec<i32> = Vec::with_capacity(ni);
+        for _ in 0..ni {
+            oi.push(rd_u32(at) as i32);
+            at += 4;
+        }
+        let mut arrays = VarArray::new();
+        arrays.resize(13, &Variant::nil());
+        arrays.set(0, &Variant::from(PackedVector3Array::from(ov)));
+        arrays.set(1, &Variant::from(PackedVector3Array::from(on)));
+        arrays.set(4, &Variant::from(PackedVector2Array::from(ou)));
+        arrays.set(12, &Variant::from(PackedInt32Array::from(oi)));
+        let mut mesh = ArrayMesh::new_gd();
+        mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays);
+        let mut mat = StandardMaterial3D::new_gd();
+        mat.set_cull_mode(CullMode::DISABLED);
+        if unshaded {
+            mat.set_shading_mode(ShadingMode::UNSHADED);
+            mat.set_albedo(Color::from_rgba(color.r, color.g, color.b, alpha));
+        } else {
+            mat.set_roughness(0.9);
+            mat.set_specular(0.15);
+            mat.set_metallic(0.0);
+            mat.set_albedo(Color::from_rgba(color.r, color.g, color.b, alpha));
+        }
+        if alpha < 0.999 {
+            mat.set_transparency(Transparency::ALPHA);
+        }
+        let tex_s = tex_path.to_string();
+        if !tex_s.is_empty() {
+            if let Ok(tb) = std::fs::read(&tex_s) {
+                let mut img = Image::new_gd();
+                if img.load_png_from_buffer(&PackedByteArray::from(&tb[..])) == godot::global::Error::OK {
+                    let _ = img.generate_mipmaps();
+                    if let Some(tex) = ImageTexture::create_from_image(&img) {
+                        mat.set_texture(TextureParam::ALBEDO, &tex);
+                    }
+                }
+            }
+        }
+        let mut mi = MeshInstance3D::new_alloc();
+        let stem = std::path::Path::new(&mesh_path.to_string())
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        mi.set_name(&StringName::from(format!("Pack_{stem}").as_str()));
+        mi.set_mesh(&mesh);
+        mi.set_material_override(&mat);
+        parent.add_child(&mi);
+        (ni / 3) as i64
     }
 
     /// Teleports the car to a Godot position with a Godot yaw (rad) and re-runs the

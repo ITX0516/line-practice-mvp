@@ -1,0 +1,168 @@
+extends SceneTree
+## Builds the compact track visual pack (meshopt-simplified meshes + downscaled PNG textures)
+## from the user's own Assetto Corsa track install, for phone and desktop.
+## Usage (desktop, AC installed):
+##   godot --headless --path . -s tools/export_spa_visual.gd -- --track=<AC spa folder> --out=res://track_data/spa_visual [--ratio=0.38] [--tex=256]
+## Output: manifest.cfg + mesh/mNNN.bin (LPM1) + tex/tNNN.tex (PNG bytes).
+
+func _initialize() -> void:
+	quit(_run())
+
+func _run() -> int:
+	var ac_track := "D:/steam/steamapps/common/assettocorsa/content/tracks/spa"
+	var out_dir := "res://track_data/spa_visual"
+	var ratio := 0.2
+	var max_tex := 256
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--track="):
+			ac_track = a.substr(8)
+		elif a.begins_with("--out="):
+			out_dir = a.substr(6)
+		elif a.begins_with("--ratio="):
+			ratio = float(a.substr(8))
+		elif a.begins_with("--tex="):
+			max_tex = int(a.substr(6))
+	var abs_out := ProjectSettings.globalize_path(out_dir)
+	DirAccess.make_dir_recursive_absolute(abs_out.path_join("mesh"))
+	DirAccess.make_dir_recursive_absolute(abs_out.path_join("tex"))
+	var bridge = ClassDB.instantiate("RustyACCar")
+	root.add_child(bridge)
+	var err := str(bridge.load_track(ac_track, ""))
+	if err != "":
+		print("ERR load_track: ", err)
+		return 1
+	var holder := Node3D.new()
+	root.add_child(holder)
+	var t0 := Time.get_ticks_msec()
+	bridge.build_track_kn5_visual(holder)
+	print("EXPORT imported %d nodes in %d ms" % [holder.get_child_count(), Time.get_ticks_msec() - t0])
+	var manifest := ConfigFile.new()
+	var mesh_idx := 0
+	var tex_hash := {}
+	var tex_count := 0
+	var total_tris := 0
+	var raw_tris := 0
+	var total_mesh_bytes := 0
+	var t1 := Time.get_ticks_msec()
+	for mi in holder.get_children():
+		if not (mi is MeshInstance3D):
+			continue
+		var mesh: ArrayMesh = mi.mesh
+		if mesh == null or mesh.get_surface_count() == 0:
+			continue
+		var arrays := mesh.surface_get_arrays(0)
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		if indices.is_empty() or verts.is_empty():
+			continue
+		if normals.size() != verts.size():
+			normals.resize(verts.size())
+		if uvs.size() != verts.size():
+			uvs.resize(verts.size())
+		raw_tris += indices.size() / 3
+		# Keep everything near the track at full detail (road, kerbs, walls, barriers,
+		# fences, trees, bushes, grass, gravel, lines); simplify only the big background
+		# props; drop spectators / vehicles / small clutter entirely.
+		var lname := str(mi.name).to_lower()
+		var keep := false
+		for k in ["asph", "line", "groove", "kerb", "curb", "walls", "barriers", "jersey", "fences", "trees", "bushes", "grails", "sand", "carpet", "road-ext", "grass"]:
+			if lname.contains(k):
+				keep = true
+				break
+		var drop := false
+		for k in ["driver_suit", "driver_face", "marshall", "tractor", "vehicles", "tv_stuff", "gazebo"]:
+			if lname.contains(k):
+				drop = true
+				break
+		if drop:
+			continue
+		if not keep and ratio < 0.999 and indices.size() / 3 > 400:
+			var s: Dictionary = bridge.simplify_mesh(verts, normals, uvs, indices, ratio)
+			verts = s["verts"]
+			normals = s["normals"]
+			uvs = s["uvs"]
+			indices = s["indices"]
+		if indices.size() < 3:
+			continue
+		# ---- mesh file ----
+		var mrel := "mesh/m%03d.bin" % mesh_idx
+		var mpath := abs_out.path_join(mrel)
+		var f := FileAccess.open(mpath, FileAccess.WRITE)
+		if f == null:
+			print("ERR cannot write ", mpath)
+			return 1
+		f.store_buffer("LPM1".to_ascii_buffer())
+		f.store_32(verts.size())
+		f.store_32(indices.size())
+		var fb := PackedFloat32Array()
+		fb.resize(verts.size() * 3)
+		for i in verts.size():
+			fb[i * 3] = verts[i].x
+			fb[i * 3 + 1] = verts[i].y
+			fb[i * 3 + 2] = verts[i].z
+		f.store_buffer(fb.to_byte_array())
+		for i in verts.size():
+			fb[i * 3] = normals[i].x
+			fb[i * 3 + 1] = normals[i].y
+			fb[i * 3 + 2] = normals[i].z
+		f.store_buffer(fb.to_byte_array())
+		var ub := PackedFloat32Array()
+		ub.resize(verts.size() * 2)
+		for i in verts.size():
+			ub[i * 2] = uvs[i].x
+			ub[i * 2 + 1] = uvs[i].y
+		f.store_buffer(ub.to_byte_array())
+		f.store_buffer(indices.to_byte_array())
+		f.close()
+		total_mesh_bytes += FileAccess.get_file_as_bytes(mpath).size()
+		# ---- material ----
+		var mat: StandardMaterial3D = mi.material_override
+		var color := Color(1, 1, 1)
+		var alpha := 1.0
+		var unshaded := false
+		var tex_file := ""
+		if mat != null:
+			color = mat.albedo_color
+			alpha = color.a
+			unshaded = mat.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED
+			var tex := mat.albedo_texture
+			if tex != null:
+				var img: Image = tex.get_image()
+				if img != null:
+					if img.is_compressed():
+						img.decompress()
+					var w := img.get_width()
+					var h := img.get_height()
+					if w > max_tex or h > max_tex:
+						var sc := float(max_tex) / float(maxi(w, h))
+						img.resize(maxi(int(w * sc), 1), maxi(int(h * sc), 1), Image.INTERPOLATE_BILINEAR)
+					var png := img.save_png_to_buffer()
+					var key := "%d_%d" % [png.size(), hash(png)]
+					if not tex_hash.has(key):
+						var trel := "tex/t%03d.tex" % tex_count
+						var tf := FileAccess.open(abs_out.path_join(trel), FileAccess.WRITE)
+						if tf != null:
+							tf.store_buffer(png)
+							tf.close()
+							tex_hash[key] = trel
+							tex_count += 1
+					tex_file = str(tex_hash.get(key, ""))
+		var sec := "mesh_%d" % mesh_idx
+		manifest.set_value(sec, "file", mrel)
+		manifest.set_value(sec, "tex", tex_file)
+		manifest.set_value(sec, "color", color)
+		manifest.set_value(sec, "alpha", alpha)
+		manifest.set_value(sec, "unshaded", unshaded)
+		total_tris += indices.size() / 3
+		mesh_idx += 1
+	manifest.set_value("info", "count", mesh_idx)
+	manifest.set_value("info", "tris", total_tris)
+	manifest.set_value("info", "ratio", ratio)
+	manifest.set_value("info", "tex", max_tex)
+	var merr := manifest.save(abs_out.path_join("manifest.cfg"))
+	print("EXPORT done in %d ms: meshes=%d tris=%d (raw %d, %.0f%%) textures=%d mesh_mb=%.1f manifest_err=%d" % [
+		Time.get_ticks_msec() - t1, mesh_idx, total_tris, raw_tris, 100.0 * float(total_tris) / maxf(float(raw_tris), 1.0), tex_count,
+		float(total_mesh_bytes) / 1048576.0, merr])
+	return 0

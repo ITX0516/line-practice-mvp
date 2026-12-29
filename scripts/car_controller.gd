@@ -180,13 +180,24 @@ func _resolve_track_folder_staged(on_stage: Callable) -> String:
 	var env_track := OS.get_environment("RUSTYAC_TRACK")
 	if env_track != "":
 		return env_track
+	# The bundled Spa pack first: the same data the phone uses (prebuilt AI grid, fast load),
+	# so desktop and phone show and drive exactly the same track. `--kn5-visual` on desktop
+	# wants the full AC visual kn5 files, which only the AC install has.
+	var args: PackedStringArray = OS.get_cmdline_args() + OS.get_cmdline_user_args()
+	var want_kn5: bool = ("--kn5-visual" in args) and not OS.has_feature("mobile")
+	if not want_kn5:
+		var bundled := await _prepare_bundled_track("spa", on_stage)
+		if bundled != "":
+			Log.info("track: bundled pack " + bundled)
+			return bundled
 	for root in _ac_roots():
 		var folder := String(root).path_join("content/tracks/spa")
 		if DirAccess.dir_exists_absolute(folder):
 			Log.info("track: AC install " + folder)
 			return folder
-	# No AC install (phone / exported build): the compact Spa pack bundled in the app.
-	return await _prepare_bundled_track("spa", on_stage)
+	if want_kn5:
+		return await _prepare_bundled_track("spa", on_stage)
+	return ""
 
 ## The track pack bundled in the APK / PCK. Two forms:
 ##  * `res://track_data/<name>/...` unpacked files (the APK build; copied sequentially, fast);
@@ -412,6 +423,12 @@ func get_state() -> Dictionary:
 		return {}
 	return _physics.get_state()
 
+## AC's native camera definitions of the loaded car (see the bridge's get_camera_info).
+func get_camera_info() -> Dictionary:
+	if _physics != null and _physics.has_method("get_camera_info"):
+		return _physics.get_camera_info()
+	return {}
+
 ## Called by main.gd at the start of its _process, BEFORE the camera reads the car's
 ## transform: pose interpolated between the last two 3 ms physics steps. (Updating the
 ## car after the camera had read it left the camera one frame behind the car: jitter.)
@@ -442,6 +459,57 @@ func build_track_visual(node: Node) -> int:
 	if not _track_loaded:
 		return 0
 	return int(_physics.build_track_visual(node))
+
+## The compact real track visual pack (track_data/spa_visual: AC Spa's kn5 models simplified
+## with meshopt to ~25 % triangles, textures downscaled to 256 px). Copied to user:// once
+## (rustyAC reads real files) and built with the bridge. Returns triangles, 0 without a pack.
+func build_track_pack_visual(node: Node) -> int:
+	var res_dir := "res://track_data/spa_visual"
+	if not FileAccess.file_exists(res_dir.path_join("manifest.cfg")):
+		return 0
+	var dir := "user://track_data/spa_visual"
+	var marker := dir.path_join(".ready")
+	if not FileAccess.file_exists(marker):
+		var t0 := Time.get_ticks_msec()
+		var files: Array[String] = []
+		_collect_files(res_dir, "", files)
+		if files.is_empty():
+			Log.info("track visual pack: no files found in " + res_dir)
+			return 0
+		DirAccess.make_dir_recursive_absolute(dir)
+		for rel in files:
+			var src := FileAccess.open(res_dir.path_join(rel), FileAccess.READ)
+			if src == null:
+				Log.info("track visual pack: cannot read " + rel)
+				return 0
+			var bytes := src.get_buffer(src.get_length())
+			src.close()
+			var dst := dir.path_join(rel)
+			DirAccess.make_dir_recursive_absolute(dst.get_base_dir())
+			var out := FileAccess.open(dst, FileAccess.WRITE)
+			if out == null:
+				return 0
+			out.store_buffer(bytes)
+			out.close()
+		_mark_ready(marker)
+		Log.info("track visual pack: copied %d files in %d ms" % [files.size(), Time.get_ticks_msec() - t0])
+	var base := ProjectSettings.globalize_path(dir)
+	var cfg := ConfigFile.new()
+	if cfg.load(base.path_join("manifest.cfg")) != OK:
+		Log.info("track visual pack: manifest unreadable in " + base)
+		return 0
+	var count := int(cfg.get_value("info", "count", 0))
+	var t1 := Time.get_ticks_msec()
+	var tris := 0
+	for i in count:
+		var sec := "mesh_%d" % i
+		var mfile := base.path_join(str(cfg.get_value(sec, "file", "")))
+		var tex_rel := str(cfg.get_value(sec, "tex", ""))
+		var tfile := base.path_join(tex_rel) if tex_rel != "" else ""
+		tris += int(_physics.add_pack_mesh(node, mfile, tfile,
+			cfg.get_value(sec, "color", Color.WHITE), float(cfg.get_value(sec, "alpha", 1.0)), bool(cfg.get_value(sec, "unshaded", false))))
+	Log.info("track visual pack: %d meshes, %d tris built in %d ms" % [count, tris, Time.get_ticks_msec() - t1])
+	return tris
 
 ## Real track look: the track's kn5 models (models.ini) with their textures under `node`.
 func build_track_kn5_visual(node: Node) -> int:

@@ -110,6 +110,35 @@ godot --headless --path . -s tests/test_gamepad.gd
 cargo run --release --example prebuild_ai_grid -- <track folder>
 ```
 
+## 赛道视觉：AC 原版赛道精简包（桌面和手机同一份）
+
+`track_data/spa_visual/` 是从本机 AC 的 Spa 视觉 kn5（6 个文件，原 1,511,075 三角形 / 93 材质 / 68 贴图）离线生成的精简包，桌面和手机默认都用它：
+
+- 网格：**赛道附近全部保留原精度**（路面、路肩、护栏、挡板、围栏、树、灌木、草地、砂石、地面线、沟槽），只对远处大件道具（维修区杂物、看台、建筑、金属件等）用 `meshopt::simplify`（Permissive）简化到 20%，观众/车辆/拖拉机等小物件直接不导出：1,511,075 → **691,028 三角形**（46%）；桌面构建约 0.17 s。
+- 贴图：57 张统一缩到 ≤256 px 的 PNG（`tex/*.tex`，加载时解码为 ImageTexture），约 4.7 MB；带 mipmap。
+- 包体 **42 MB**（网格 37.5 MB + 贴图 4.7 MB）；首次启动复制到 `user://track_data/spa_visual/`（144 个文件，桌面 0.12 s），之后直接读。
+- 画面：路面/路肩贴图、草地、护栏挡板、树木、看台、维修区建筑都在；构建脚本 `tools/export_spa_visual.gd`（需要本机 AC 安装）：
+  ```
+  godot --headless --path . -s tools/export_spa_visual.gd -- --ratio=0.2 --tex=256
+  ```
+- 加载顺序（`main.gd _setup_track`）：`--kn5-visual`（仅桌面，AC 安装原版 1.5M 三角形全精度）→ 精简包 `track_data/spa_visual` → 按表面上色的物理网格（兜底）。
+- 精简包由桥的 `add_pack_mesh`（读 `LPM1` 网格 + PNG）构建；`simplify_mesh` 只在桌面导出时用（meshopt 是 C++，Windows 构建额外带 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll` 到 `addons/rustyac_physics/bin/`）。
+
+## 视角：rustyAC 原版相机（AC 数据驱动）
+
+`main.gd` 按 rustyAC `DrivingCamera` / `CameraDrivableManager` 移植，参数全部来自车辆自己的 AC 数据（桥的 `get_camera_info` 读 `car.ini` / `dash_cam.ini`，`chase_cam.ini` 用 AC 默认常数）：
+
+| 顺序 | 视角 | 参数 |
+|---|---|---|
+| 1 | Chase | 后轴中点后 3.0 m、高 1.4 m，俯仰 +2°；g 值滞后（横向 0.4 / 纵向 -0.2，滤波 3.0），看向后轴前 4 m |
+| 2 | Chase2 | 后轴后 3.9 m、高 1.9 m，俯仰 -1° |
+| 3 | Bonnet | `BONNET_CAMERA_POS` + 俯仰 2.29°，FOV 60 |
+| 4 | Bumper | `BUMPER_CAMERA_POS` + 俯仰 2.29°，FOV 60 |
+| 5 | Dash | `dash_cam.ini POS`，FOV 54 |
+| 6 | Cockpit | `DRIVEREYES` + `ON_BOARD_PITCH_ANGLE`，FOV 54 |
+
+`CAMERA` 按钮 / `C` 键 / 手柄 `Y` 按 AC 的 F1 顺序循环；触屏新增 `RESET` 按钮（回到发车位），车掉出地面或跑出赛道 2.2 km 外会自动重置；车模按 `car.ini` 的 `GRAPHICS_OFFSET / GRAPHICS_PITCH_ROTATION` 摆放；车窗玻璃（ksWindscreen / glass / window）半透明，座舱和 Dash 视角能透过风挡看路。
+
 ## 手机操作层（移植自 rustyAC 的 iOS 版）
 
 `scripts/ios_controls.gd` 按 [native-Asseto-Corsa-ipa](https://github.com/veipkoderkrutoi/native-Asseto-Corsa-ipa)（rustyAC 物理的 iOS 移植版）的 `ios/GameViewController.m`、`core/ac_pal_bridge.c`、`ios/ACSettings.m` 逐项移植，手机 / 触屏上自动启用（桌面加 `--touch-ui` 可预览）：

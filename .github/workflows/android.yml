@@ -53,6 +53,7 @@ jobs:
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TC/aarch64-linux-android24-clang"
           export CC_aarch64_linux_android="$TC/aarch64-linux-android24-clang"
+          export CXX_aarch64_linux_android="$TC/aarch64-linux-android24-clang++"
           export AR_aarch64_linux_android="$TC/llvm-ar"
           cd native/rustyac_bridge
           cargo build --release --target aarch64-linux-android
@@ -121,6 +122,9 @@ jobs:
               "assets/track_data/spa/spa_helpers.kn5",
               "assets/track_data/spa/ai/fast_lane.ai",
               "assets/track_data/spa/data/surfaces.ini",
+              "assets/track_data/spa_visual/manifest.cfg",
+              "assets/track_data/spa_visual/mesh/m000.bin",
+              "assets/track_data/spa_visual/tex/t000.tex",
               "assets/car_data/ks_porsche_911_gt3_r_2016/data.acd",
               "assets/car_data/ks_porsche_911_gt3_r_2016/porsche_911_gt3_r.kn5",
           ]

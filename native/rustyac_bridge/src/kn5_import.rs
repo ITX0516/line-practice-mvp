@@ -186,6 +186,16 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
             mat.set_transparency(Transparency::ALPHA_SCISSOR);
             mat.set_alpha_scissor_threshold(0.4);
         }
+        // Car glass (ksWindscreen / names with glass/window): AC's shader makes it mostly
+        // transparent whatever the texture's alpha is; as a plain alpha material the
+        // windscreen is an opaque sheet that blinds the cockpit and dash views.
+        if glossy && m.alpha_blend_mode == 1 {
+            let n = m.name.game_text().to_ascii_lowercase();
+            let s = m.shader.game_text().to_ascii_lowercase();
+            if s.contains("windscreen") || n.contains("glass") || n.contains("window") {
+                mat.set_albedo(Color::from_rgba(0.92, 0.96, 1.0, 0.22));
+            }
+        }
         materials.push(Some(mat));
     }
 

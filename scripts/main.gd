@@ -23,7 +23,21 @@ var _menu_btn: Button
 var _panel
 var _audio
 var _hud_draw
-var _first_person: bool = false
+## AC's native camera views (rustyAC DrivingCamera / CameraDrivableManager): the five
+## drivable views in AC's F1 order, then the cockpit, and back to the first chase view.
+const CAM_VIEWS := ["chase", "chase2", "bonnet", "bumper", "dash", "cockpit"]
+## chase_cam.ini as shipped: (distance, height, pitch rad) behind the rear axle midpoint.
+const CHASE_CAM := [[3.0, 1.4, 0.034906], [3.9, 1.9, -0.017453]]
+const ACC_GX_MUL := 0.4
+const ACC_GZ_MUL := -0.2
+const CHASE_FILTER := 3.0
+var _cam_index: int = 0
+var _cam_info: Dictionary = {}
+var _chase_offset := Vector3.ZERO
+var _chase_snap := true
+var _prev_local_vel := Vector3.ZERO
+var _g_local := Vector3.ZERO
+var _start_pos := Vector3.INF
 var _car_model_visual: bool = false
 var _loading_layer: CanvasLayer
 var _loading_note: Label
@@ -50,6 +64,9 @@ func _ready() -> void:
 	if car and car.has_method("load_physics"):
 		await car.load_physics(_set_loading)
 	Log.info("stage load_physics: %d ms" % (Time.get_ticks_msec() - t0))
+	if car and car.has_method("get_camera_info"):
+		_cam_info = car.get_camera_info()
+		Log.info("cameras (AC native): %s" % str(_cam_info))
 	_set_loading("生成赛道画面…")
 	await get_tree().process_frame
 	var t1 := Time.get_ticks_msec()
@@ -176,11 +193,12 @@ func _setup_controls_ui() -> void:
 	_panel.setup(car.controls)
 
 ## Touch layer ported from the rustyAC iOS port (wheel, analogue pedals, gear / handbrake /
-## AUTO / CAMERA / MENU buttons, HUD + timing panels). Shown on phones / touch screens (or
-## with `--touch-ui` on desktop for testing); the old arrow buttons are hidden then.
+## AUTO / CAMERA / MENU buttons, HUD + timing panels). On by default everywhere so the
+## desktop shows exactly what the phone shows (mouse clicks work too; keyboard and gamepad
+## still drive); `--no-touch-ui` on desktop restores the old desktop HUD and arrow buttons.
 func _setup_touch_ui() -> void:
-	_touch_ui = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() \
-		or "--touch-ui" in OS.get_cmdline_args() or "--touch-ui" in OS.get_cmdline_user_args()
+	var args: PackedStringArray = OS.get_cmdline_args() + OS.get_cmdline_user_args()
+	_touch_ui = not ("--no-touch-ui" in args)
 	if not _touch_ui:
 		return
 	var root: Control = hud.get_node("Root")
@@ -202,9 +220,17 @@ func _setup_touch_ui() -> void:
 	_ios_ui = IosControls.new()
 	root.add_child(_ios_ui)
 	root.move_child(_ios_ui, 0)
-	_ios_ui.camera_pressed.connect(func() -> void: _first_person = not _first_person)
+	_ios_ui.camera_pressed.connect(_next_camera)
 	_ios_ui.menu_pressed.connect(_back_to_menu)
 	_ios_ui.auto_toggled.connect(_on_auto_toggled)
+	_ios_ui.reset_pressed.connect(_reset_car)
+
+## RESET button / falling off the map: back to the track spawn slot.
+func _reset_car() -> void:
+	if car and car.has_method("reset_car"):
+		car.reset_car()
+		_chase_snap = true
+		Log.info("car reset to spawn")
 
 func _on_auto_toggled(on: bool) -> void:
 	if car and car.has_method("set_auto_gearbox"):
@@ -238,12 +264,20 @@ func _setup_track() -> void:
 		child.queue_free()
 	var tris := 0
 	var t0 := Time.get_ticks_msec()
-	var force_physics_visual: bool = "--physics-visual" in OS.get_cmdline_args() or "--physics-visual" in OS.get_cmdline_user_args()
-	if not OS.has_feature("mobile") and not force_physics_visual:
+	var args: PackedStringArray = OS.get_cmdline_args() + OS.get_cmdline_user_args()
+	# 1) `--kn5-visual` on desktop: the full AC track models + textures (AC install, 1.5M tris).
+	# 2) Default everywhere: the compact real track pack (track_data/spa_visual: the same AC
+	#    models simplified to ~25 % triangles, 256 px textures) so desktop and phone show the
+	#    real Spa (road, kerbs, barriers, trees, grass) with a small APK.
+	# 3) Fallback: the coloured physics meshes (what the car drives on).
+	var kn5_visual: bool = ("--kn5-visual" in args) and not OS.has_feature("mobile")
+	if kn5_visual:
 		tris = int(car.build_track_kn5_visual(track_node))
-	if tris > 0:
-		print("track visual: kn5 %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
-	else:
+	if tris <= 0 and car.has_method("build_track_pack_visual"):
+		tris = int(car.build_track_pack_visual(track_node))
+		if tris > 0:
+			print("track visual: pack %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
+	if tris <= 0:
 		tris = int(car.build_track_visual(track_node))
 		print("track visual: physics meshes %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
 
@@ -259,6 +293,13 @@ func _setup_car_visual() -> void:
 	model.name = "Model"
 	var tris := int(car.build_car_kn5_visual(model))
 	if tris > 0:
+		# AC's model placement against the physics body (car.ini GRAPHICS_OFFSET /
+		# GRAPHICS_PITCH_ROTATION): the AC cameras (bonnet, dash, driver eyes) are defined in
+		# this model frame, so the model has to sit exactly where AC puts it.
+		if not _cam_info.is_empty():
+			model.transform = Transform3D(
+				Basis(Vector3.RIGHT, float(_cam_info.get("model_pitch", 0.0))),
+				_cam_info.get("model_offset", Vector3.ZERO))
 		visual.add_child(model)
 		for child in visual.get_children():
 			if child != model:
@@ -276,33 +317,101 @@ func _on_pick_data() -> void:
 	if car and car.has_method("pick_car_data"):
 		car.pick_car_data()
 
+## CAMERA button / C key / pad Y: cycles AC's own camera views like the game's F1 key
+## (rustyAC DrivingCamera::f1): chase -> chase2 -> bonnet -> bumper -> dash -> cockpit.
+func _next_camera() -> void:
+	_cam_index = (_cam_index + 1) % CAM_VIEWS.size()
+	_chase_snap = true
+
+func _update_gforces(delta: float, st: Dictionary) -> void:
+	if st.is_empty() or delta <= 0.0001:
+		return
+	var vel: Vector3 = st.get("velocity", Vector3.ZERO)
+	var b: Basis = car.global_transform.basis.orthonormalized()
+	var lv: Vector3 = b.inverse() * vel
+	var acc: Vector3 = (lv - _prev_local_vel) / delta
+	_prev_local_vel = lv
+	_g_local = _g_local.lerp(acc / 9.81, clampf(delta * 8.0, 0.0, 1.0))
+
+## Port of rustyAC's DrivingCamera (crates/rustyac-game/src/render/scene.rs): the camera
+## positions, fields of view and the chase camera's g-force lag come from the car's own AC
+## data (car.ini / dash_cam.ini, read by the bridge) and AC's chase_cam.ini constants.
 func _update_camera(delta: float) -> void:
 	var xf: Transform3D = car.global_transform
+	var b: Basis = xf.basis.orthonormalized()
 	var visual: Node3D = car.get_node_or_null("Visual")
-	if _first_person:
-		# Cockpit view: camera at the driver's eye, fixed to the car (interpolated pose).
-		camera.global_transform = Transform3D(xf.basis.orthonormalized(), xf * eye)
-		camera.fov = 72.0
-		if visual:
-			# The box stand-in would block the view; the kn5 model shows its own cockpit.
-			visual.visible = _car_model_visual
-	else:
-		if visual:
-			visual.visible = true
-		# Chase camera behind the car (Godot forward is -Z, so +Z is behind).
-		var target := xf.origin + xf.basis * Vector3(0, 8, 12)
-		# Frame-rate independent smoothing (same feel at 60 / 120 / 144 Hz).
-		camera.global_position = camera.global_position.lerp(target, 1.0 - exp(-5.0 * delta))
-		camera.look_at(xf.origin + Vector3(0, 1, 0), Vector3.UP)
+	var view: String = CAM_VIEWS[_cam_index]
+	var first_person: bool = view == "bonnet" or view == "bumper" or view == "dash" or view == "cockpit"
+	if visual:
+		# The box stand-in would block a first-person view; the kn5 model shows its own
+		# bonnet / cockpit.
+		visual.visible = _car_model_visual if first_person else true
+	if _cam_info.is_empty():
+		# No car camera data: plain chase fallback.
+		camera.global_position = xf.origin + b * Vector3(0, 6.0, 9.5)
+		camera.look_at(xf.origin + Vector3(0, 0.9, 0), Vector3.UP)
 		camera.fov = 60.0
+		return
+	var fov := 60.0
+	match view:
+		"chase", "chase2":
+			var i := 0 if view == "chase" else 1
+			var dist: float = CHASE_CAM[i][0]
+			var height: float = CHASE_CAM[i][1]
+			var pitch: float = CHASE_CAM[i][2]
+			var kmh: float = car.get_speed_kmh() if car.has_method("get_speed_kmh") else 0.0
+			var k: float = clampf(kmh * 0.1, 0.0, 1.0)
+			# AC body axes: x left, z forward. _g_local is Godot local (x right, -z forward).
+			var gx: float = clampf(-_g_local.x * ACC_GX_MUL, -0.5, 0.5)
+			var gz: float = clampf(-_g_local.z * ACC_GZ_MUL, -0.5, 0.5)
+			var target := Vector3(-gx * k, height, dist - gz * k)
+			var rear: Vector3 = _cam_info.get("rear_axle", Vector3.ZERO)
+			if _chase_snap or kmh < 2.0 or (_chase_offset - target).length() > 2.0:
+				_chase_offset = target
+				_chase_snap = false
+			else:
+				_chase_offset = _chase_offset.lerp(target, clampf(delta * CHASE_FILTER, 0.0, 1.0))
+			var eye_local: Vector3 = rear + _chase_offset
+			# A point 4 m ahead of the rear axle.
+			var look_local: Vector3 = rear + Vector3(0.0, 0.0, -4.0)
+			camera.global_position = xf * eye_local
+			camera.look_at(xf * look_local, Vector3.UP)
+			camera.rotate_object_local(Vector3.RIGHT, -pitch)
+			fov = 60.0
+		"bonnet", "bumper":
+			var key := "bonnet" if view == "bonnet" else "bumper"
+			var pos: Vector3 = _cam_info.get(key, Vector3.ZERO)
+			var pitch2: float = float(_cam_info.get(key + "_pitch", 0.0))
+			camera.global_transform = Transform3D(b * Basis(Vector3.RIGHT, -pitch2), xf * pos)
+			fov = 60.0
+		"dash":
+			camera.global_transform = Transform3D(b, xf * _cam_info.get("dash", Vector3.ZERO))
+			fov = float(_cam_info.get("onboard_fov", 54.0))
+		"cockpit":
+			var eye_pitch: float = float(_cam_info.get("eye_pitch", 0.0))
+			camera.global_transform = Transform3D(b * Basis(Vector3.RIGHT, -eye_pitch), xf * _cam_info.get("eye", Vector3.ZERO))
+			fov = float(_cam_info.get("onboard_fov", 54.0))
+	camera.fov = fov
 
 func _process(delta: float) -> void:
+	var st: Dictionary = {}
+	if car and car.has_method("get_state"):
+		st = car.get_state()
 	if car and camera:
 		# Fresh interpolated car pose first, so the camera and the car model agree this frame.
 		if car.has_method("update_visual"):
 			car.update_visual()
+		# Fell through the ground or drove far outside the track: put the car back on the grid.
+		if not st.is_empty() and car.has_method("is_loaded") and car.is_loaded():
+			var pos: Vector3 = car.global_position
+			if _start_pos == Vector3.INF:
+				_start_pos = pos
+			elif pos.y < _start_pos.y - 30.0 or pos.distance_to(_start_pos) > 2200.0:
+				Log.info("car lost (pos=%s), resetting" % str(pos))
+				_reset_car()
+		_update_gforces(delta, st)
 		if car.has_method("consume_camera_toggle") and car.consume_camera_toggle():
-			_first_person = not _first_person
+			_next_camera()
 		_update_camera(delta)
 	if car and hud and hud.has_method("set_speed_kmh"):
 		hud.set_speed_kmh(car.get_speed_kmh())
@@ -314,16 +423,14 @@ func _process(delta: float) -> void:
 		var hint: String = car.get_hint_text()
 		if hint_label.text != hint:
 			hint_label.text = hint
-	if car and car.has_method("get_state"):
-		var st: Dictionary = car.get_state()
-		if not st.is_empty():
-			if _audio:
-				_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)),
-					float(st.get("slip", 0.0)), bool(st.get("on_track", true)))
-			if _hud_draw:
-				_hud_draw.set_state(st)
-			if _ios_ui != null:
-				_ios_ui.set_state(st)
+	if not st.is_empty():
+		if _audio:
+			_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)),
+				float(st.get("slip", 0.0)), bool(st.get("on_track", true)))
+		if _hud_draw:
+			_hud_draw.set_state(st)
+		if _ios_ui != null:
+			_ios_ui.set_state(st)
 	if _ios_ui != null and car and car.has_method("set_touch_controls"):
 		car.set_touch_controls(_ios_ui.steer, _ios_ui.throttle, _ios_ui.brake,
 			1.0 if _ios_ui.handbrake else 0.0, _ios_ui.consume_gear_up(), _ios_ui.consume_gear_down())
