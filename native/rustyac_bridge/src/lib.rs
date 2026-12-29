@@ -394,6 +394,9 @@ struct RustyACCar {
     /// The AC track folder (for its visual kn5 models) and the car folder (for the car kn5).
     track_folder: Option<PathBuf>,
     car_folder: Option<PathBuf>,
+    /// rustyAC's load report (meshes, triangles, timing split) and load time in ms.
+    track_report: String,
+    track_load_ms: i64,
 }
 
 #[godot_api]
@@ -405,8 +408,12 @@ impl RustyACCar {
     fn load_track(&mut self, folder: GString, layout: GString) -> GString {
         let folder_s = folder.to_string();
         let layout_s = layout.to_string();
+        let t0 = std::time::Instant::now();
         match rustyac_physics::track::load_track(Path::new(&folder_s), &layout_s) {
-            Ok((track, _report)) => {
+            Ok((track, report)) => {
+                self.track_report = report.summary(&track);
+                self.track_load_ms = t0.elapsed().as_millis() as i64;
+                godot_print!("track load: {} ms | {}", self.track_load_ms, self.track_report.replace('\n', " | "));
                 self.track = Some(Arc::new(track));
                 self.track_folder = Some(Path::new(&folder_s).to_path_buf());
                 GString::new()
@@ -428,6 +435,8 @@ impl RustyACCar {
         d.set("name", track.name.as_str());
         d.set("length", track.length() as f64);
         d.set("ai_line", track.ai_line().is_some());
+        d.set("load_ms", self.track_load_ms);
+        d.set("load_report", self.track_report.as_str());
         let pose = track
             .spawn_pose("START", 0)
             .or_else(|| track.spawn_pose("PIT", 0))
@@ -452,22 +461,25 @@ impl RustyACCar {
     /// triangles, or -1 when no track is loaded.
     #[func]
     fn build_track_visual(&self, mut parent: Gd<Node>) -> i64 {
+        // Rust Vec buffers (one bulk conversion per array): pushing into a PackedArray goes
+        // through the engine for every element, which is slow on a phone.
         struct Group {
-            verts: PackedVector3Array,
-            normals: PackedVector3Array,
-            indices: PackedInt32Array,
+            verts: Vec<Vector3>,
+            normals: Vec<Vector3>,
+            indices: Vec<i32>,
             color: Color,
             tris: i64,
         }
+        let t0 = std::time::Instant::now();
         let Some(track) = &self.track else { return -1 };
         let mut groups: BTreeMap<String, Group> = BTreeMap::new();
         for (i, geom) in track.world.meshes.iter().enumerate() {
             let key = track.surfaces.get(i).map(|s| s.key.clone()).unwrap_or_default();
             let color = surface_color(&key);
             let group = groups.entry(key).or_insert_with(|| Group {
-                verts: PackedVector3Array::new(),
-                normals: PackedVector3Array::new(),
-                indices: PackedInt32Array::new(),
+                verts: Vec::new(),
+                normals: Vec::new(),
+                indices: Vec::new(),
                 color,
                 tris: 0,
             });
@@ -477,9 +489,7 @@ impl RustyACCar {
                 continue;
             }
             let base = group.verts.len() as i32;
-            for v in &mesh.vertices {
-                group.verts.push(Vector3::new(-v[0], v[1], -v[2]));
-            }
+            group.verts.extend(mesh.vertices.iter().map(|v| Vector3::new(-v[0], v[1], -v[2])));
             // Smooth vertex normals from the face normals; the Z flip mirrors normals too.
             let mut normals = vec![[0.0f32; 3]; vcount];
             let idx = &mesh.indices;
@@ -515,6 +525,7 @@ impl RustyACCar {
                 group.normals.push(Vector3::new(-x, y, -z));
             }
         }
+        let cpu_ms = t0.elapsed().as_millis();
         let mut total_tris = 0i64;
         for (key, group) in groups {
             if group.indices.is_empty() {
@@ -522,9 +533,9 @@ impl RustyACCar {
             }
             let mut arrays = VarArray::new();
             arrays.resize(13, &Variant::nil());
-            arrays.set(0, &Variant::from(group.verts));
-            arrays.set(1, &Variant::from(group.normals));
-            arrays.set(12, &Variant::from(group.indices));
+            arrays.set(0, &Variant::from(PackedVector3Array::from(group.verts)));
+            arrays.set(1, &Variant::from(PackedVector3Array::from(group.normals)));
+            arrays.set(12, &Variant::from(PackedInt32Array::from(group.indices)));
             let mut mesh = ArrayMesh::new_gd();
             mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays);
             let mut mat = StandardMaterial3D::new_gd();
@@ -540,6 +551,7 @@ impl RustyACCar {
             parent.add_child(&mi);
             total_tris += group.tris;
         }
+        godot_print!("track visual (physics meshes): {} tris in {} ms (arrays {} ms)", total_tris, t0.elapsed().as_millis(), cpu_ms);
         total_tris
     }
 
@@ -548,6 +560,7 @@ impl RustyACCar {
     /// or -1 when no track folder is known.
     #[func]
     fn build_track_kn5_visual(&mut self, mut parent: Gd<Node>) -> i64 {
+        let t0 = std::time::Instant::now();
         let Some(folder) = self.track_folder.clone() else { return -1 };
         let text = std::fs::read_to_string(folder.join("models.ini")).unwrap_or_default();
         let mut files: Vec<String> = Vec::new();
@@ -595,7 +608,14 @@ impl RustyACCar {
                 godot_warn!("kn5 {file}: {e}");
             }
         }
-        godot_print!("track visual (kn5): {} files, {} tris, {} materials, {} textures", files.len(), stats.tris, stats.materials, stats.textures);
+        godot_print!(
+            "track visual (kn5): {} files, {} tris, {} materials, {} textures in {} ms",
+            files.len(),
+            stats.tris,
+            stats.materials,
+            stats.textures,
+            t0.elapsed().as_millis()
+        );
         stats.tris
     }
 
@@ -604,6 +624,7 @@ impl RustyACCar {
     /// of triangles, or -1 when no car folder is known.
     #[func]
     fn build_car_kn5_visual(&mut self, mut parent: Gd<Node>) -> i64 {
+        let t0 = std::time::Instant::now();
         let Some(folder) = self.car_folder.clone() else { return -1 };
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&folder) {
@@ -622,7 +643,13 @@ impl RustyACCar {
             godot_warn!("car kn5: {e}");
             return -1;
         }
-        godot_print!("car visual (kn5): {} tris, {} materials, {} textures", stats.tris, stats.materials, stats.textures);
+        godot_print!(
+            "car visual (kn5): {} tris, {} materials, {} textures in {} ms",
+            stats.tris,
+            stats.materials,
+            stats.textures,
+            t0.elapsed().as_millis()
+        );
         stats.tris
     }
 
@@ -632,6 +659,7 @@ impl RustyACCar {
     /// `scripts/track_builder.gd`). Returns an empty string on success.
     #[func]
     fn load_car(&mut self, data_path: GString, radius_x: f32, radius_z: f32, half_width: f32) -> GString {
+        let t0 = std::time::Instant::now();
         let path = data_path.to_string();
         self.car_folder = Path::new(&path).parent().map(|p| p.to_path_buf());
         let env = ChassisEnvironment::default();
@@ -662,6 +690,7 @@ impl RustyACCar {
         }
         sim.place(Vector3::ZERO, 0.0);
         sim.run_spawn();
+        godot_print!("car load: {} ms ({})", t0.elapsed().as_millis(), path);
         self.sim = Some(sim);
         GString::new()
     }

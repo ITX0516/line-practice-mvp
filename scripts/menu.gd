@@ -24,6 +24,9 @@ var _track_opt: OptionButton
 var _start_btn: Button
 var _status_label: Label
 var _panel
+var _log_panel: Control
+var _log_text: TextEdit
+var _log_path: Label
 var _car_models: Array = []
 var _ac_root := ""
 var _loading := false
@@ -146,6 +149,12 @@ func _build_ui() -> void:
 	keys_btn.add_theme_font_size_override("font_size", 18)
 	keys_btn.pressed.connect(_toggle_panel)
 	row4.add_child(keys_btn)
+	var log_btn := Button.new()
+	log_btn.text = "日志"
+	log_btn.custom_minimum_size = Vector2(120, 44)
+	log_btn.add_theme_font_size_override("font_size", 18)
+	log_btn.pressed.connect(_toggle_log)
+	row4.add_child(log_btn)
 	var quit_btn := Button.new()
 	quit_btn.text = "退出"
 	quit_btn.custom_minimum_size = Vector2(140, 44)
@@ -182,8 +191,95 @@ func _refresh_status() -> void:
 	var pad_txt := "未连接（键盘 / 触屏可用）"
 	if _pad != null and _pad.has_pad():
 		pad_txt = _pad.pad_name
-	var ac_txt := "未找到（手机端使用内置车辆数据，可直接开）" if _ac_root == "" else _ac_root
-	_status_label.text = "手柄: %s\nAC 安装: %s" % [pad_txt, ac_txt]
+	var ac_txt := "未找到（使用内置车辆数据与赛道包）" if _ac_root == "" else _ac_root
+	var log_txt: String = Log.get_public_path() if Log.get_public_path() != "" else Log.get_log_path()
+	_status_label.text = "手柄: %s\nAC 安装: %s\n日志: %s" % [pad_txt, ac_txt, log_txt]
+
+## In-game log viewer: shows the tail of this run's text log; copy it to the clipboard to
+## send it (e.g. from the phone). The file itself lives in user://logs/ and, on Android,
+## also in Android/data/com.linepractice.mvp/files/logs/.
+func _toggle_log() -> void:
+	if _log_panel == null:
+		_build_log_panel()
+	_log_panel.visible = not _log_panel.visible
+	if _log_panel.visible:
+		_refresh_log()
+
+func _build_log_panel() -> void:
+	_log_panel = Control.new()
+	_log_panel.visible = false
+	_log_panel.anchor_left = 0.5
+	_log_panel.anchor_right = 0.5
+	_log_panel.anchor_top = 0.5
+	_log_panel.anchor_bottom = 0.5
+	_log_panel.offset_left = -520.0
+	_log_panel.offset_right = 520.0
+	_log_panel.offset_top = -330.0
+	_log_panel.offset_bottom = 330.0
+	add_child(_log_panel)
+	var shade := ColorRect.new()
+	shade.color = Color(0.055, 0.065, 0.085, 0.98)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_log_panel.add_child(shade)
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 18)
+	margin.add_theme_constant_override("margin_right", 18)
+	margin.add_theme_constant_override("margin_top", 14)
+	margin.add_theme_constant_override("margin_bottom", 14)
+	_log_panel.add_child(margin)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	margin.add_child(v)
+	_log_path = _label("", 14, Color(0.72, 0.78, 0.86))
+	_log_path.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(_log_path)
+	_log_text = TextEdit.new()
+	_log_text.editable = false
+	_log_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_log_text.add_theme_font_size_override("font_size", 13)
+	_log_text.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	var text_bg := StyleBoxFlat.new()
+	text_bg.bg_color = Color(0.025, 0.03, 0.04, 1.0)
+	text_bg.set_content_margin_all(8.0)
+	_log_text.add_theme_stylebox_override("normal", text_bg)
+	_log_text.add_theme_stylebox_override("read_only", text_bg)
+	v.add_child(_log_text)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var copy_btn := Button.new()
+	copy_btn.text = "复制日志到剪贴板"
+	copy_btn.custom_minimum_size = Vector2(220, 42)
+	copy_btn.pressed.connect(_copy_log)
+	row.add_child(copy_btn)
+	var refresh_btn := Button.new()
+	refresh_btn.text = "刷新"
+	refresh_btn.custom_minimum_size = Vector2(110, 42)
+	refresh_btn.pressed.connect(_refresh_log)
+	row.add_child(refresh_btn)
+	var close_btn := Button.new()
+	close_btn.text = "关闭"
+	close_btn.custom_minimum_size = Vector2(110, 42)
+	close_btn.pressed.connect(func() -> void: _log_panel.visible = false)
+	row.add_child(close_btn)
+	v.add_child(row)
+
+func _refresh_log() -> void:
+	var public_path: String = Log.get_public_path()
+	var where := "日志文件: %s" % Log.get_log_path()
+	if public_path != "":
+		where += "\n可访问副本: %s" % public_path
+	_log_path.text = where
+	_log_text.text = Log.read_tail(400)
+	_log_text.set_deferred("scroll_vertical", maxi(_log_text.get_line_count() - 1, 0))
+
+func _copy_log() -> void:
+	var public_path: String = Log.get_public_path()
+	var text := Log.read_tail(400)
+	if public_path != "":
+		text = "# %s\n%s" % [public_path, text]
+	DisplayServer.clipboard_set(text)
+	_log_path.text = "已复制到剪贴板（%d 字符）" % text.length()
 
 func _on_difficulty_selected(index: int) -> void:
 	_controls.apply_difficulty(index)

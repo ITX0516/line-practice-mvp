@@ -8,7 +8,8 @@ fn main() {
     let config = std::env::args().nth(2).unwrap_or_default();
     let t0 = std::time::Instant::now();
     match rustyac_physics::track::load_track(Path::new(&folder), &config) {
-        Ok((track, _report)) => {
+        Ok((track, report)) => {
+            println!("REPORT: {}", report.summary(&track).replace('\n', " | "));
             println!("loaded in {:.2?}: name={} config={}", t0.elapsed(), track.name, track.config);
             let mut verts = 0usize;
             let mut tris = 0usize;

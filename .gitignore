@@ -5,3 +5,4 @@ export_credentials.cfg
 # Rust build output (the built DLL is committed in addons/rustyac_physics/bin/)
 native/rustyac_bridge/target/
 # car_data/<model>/data.acd is bundled for the personal plug-and-play APK (data only)
+track_data/spa/

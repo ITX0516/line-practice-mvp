@@ -77,18 +77,41 @@ func _ready() -> void:
 	_physics = get_node_or_null("Physics")
 	if _physics == null:
 		_load_error = "缺少 Physics 节点（RustyACCar 扩展未加载）"
+		Log.info("physics node missing (RustyACCar extension not loaded)")
 		push_error(_load_error)
 		return
+	# The heavy work (unpacking / loading the track, loading the car) is done by
+	# `load_physics()`, called by main.gd behind its loading screen.
+
+func _stage(on_stage: Callable, text: String, progress: float = -1.0) -> void:
+	if on_stage.is_valid():
+		on_stage.call(text, progress)
+
+## Loads the track physics and the car (staged, yields between steps so the loading screen
+## can draw). Called once by main.gd after the scene is in the tree.
+func load_physics(on_stage: Callable = Callable()) -> void:
+	if _physics == null:
+		return
+	var t_all := Time.get_ticks_msec()
+	_apply_controls()
 	if use_track and not _has_flag("--no-track"):
-		_load_track()
+		await _load_track_staged(on_stage)
 	_apply_controls()
 	_model = _requested_model()
+	_stage(on_stage, "读取车辆数据 %s…" % _model)
+	await get_tree().process_frame
+	var t_data := Time.get_ticks_msec()
 	_data_path = _resolve_car_data(_model)
 	if _data_path == "":
 		_load_error = "找不到 Assetto Corsa 车辆数据：%s\n请把 AC 的 data.acd 拷到手机，点『选择 data.acd』；桌面上也可设置 RUSTYAC_CAR_DATA 或 AC_ROOT" % _model
+		Log.info("car data missing for " + _model)
 		push_warning(_load_error)
 		return
+	Log.info("car data: %s (resolved in %d ms)" % [_data_path, Time.get_ticks_msec() - t_data])
+	_stage(on_stage, "载入车辆物理…")
+	await get_tree().process_frame
 	_loaded = _load_car()
+	Log.info("load_physics done in %d ms (car loaded=%s, track=%s)" % [Time.get_ticks_msec() - t_all, str(_loaded), str(_track_loaded)])
 
 func _apply_controls() -> void:
 	if _physics != null and _physics.has_method("set_auto_gearbox"):
@@ -102,11 +125,16 @@ func _apply_controls() -> void:
 		var aids: Array = controls.driving_assists()
 		_physics.set_driving_assists(int(aids[0]), int(aids[1]), float(aids[2]))
 
-func _load_track() -> void:
-	var folder := _resolve_track_folder()
+func _load_track_staged(on_stage: Callable) -> void:
+	var folder: String = await _resolve_track_folder_staged(on_stage)
 	if folder == "":
+		Log.info("track: none found, using oval ground")
 		return
+	_stage(on_stage, "载入赛道物理…")
+	await get_tree().process_frame
+	var t0 := Time.get_ticks_msec()
 	var err := str(_physics.load_track(folder, track_layout))
+	Log.info("load_track('%s') err='%s' in %d ms" % [folder, err, Time.get_ticks_msec() - t0])
 	if err != "":
 		push_warning("rustyAC 赛道加载失败，改用椭圆地面：" + err)
 		return
@@ -117,8 +145,11 @@ func _load_track() -> void:
 	if bool(info.get("has_spawn", false)):
 		_spawn_pos = info.get("spawn_position", spawn_position)
 		_spawn_yaw = float(info.get("spawn_yaw", spawn_yaw))
+	Log.info("track ready: name=%s length=%.0f m spawn=%s yaw=%.2f report=%s" % [
+		_track_name, _track_length, str(_spawn_pos), _spawn_yaw, str(info.get("load_report", "")),
+	])
 
-func _resolve_track_folder() -> String:
+func _resolve_track_folder_staged(on_stage: Callable) -> String:
 	if track_folder != "":
 		return track_folder
 	for arg in OS.get_cmdline_args() + OS.get_cmdline_user_args():
@@ -130,54 +161,129 @@ func _resolve_track_folder() -> String:
 	for root in _ac_roots():
 		var folder := String(root).path_join("content/tracks/spa")
 		if DirAccess.dir_exists_absolute(folder):
+			Log.info("track: AC install " + folder)
 			return folder
 	# No AC install (phone / exported build): the compact Spa pack bundled in the app.
-	return _prepare_bundled_track("spa")
+	return await _prepare_bundled_track("spa", on_stage)
 
-## The track pack bundled in the APK / PCK: `res://track_data/<name>_pack.zip` holds the
-## physics kn5 (3.kn5), the helper nodes (spawn slots, timing gates), data/ and ai/ of the
-## track. Extracted to user://track_data/<name>/ once on first launch (the PCK is not a
-## real file system for rustyAC). Returns the real folder path, or "" when there is no pack.
-func _prepare_bundled_track(track_name: String) -> String:
-	var pack := "res://track_data/%s_pack.zip" % track_name
-	if not FileAccess.file_exists(pack):
-		return ""
+## The track pack bundled in the APK / PCK. Two forms:
+##  * `res://track_data/<name>/...` unpacked files (the APK build; copied sequentially, fast);
+##  * `res://track_data/<name>_pack.zip` (source checkout / desktop; extracted with ZIPReader).
+## Either way the files are copied to user://track_data/<name>/ once (the PCK is not a real
+## file system for rustyAC) and a `.ready` marker skips the copy on later launches.
+func _prepare_bundled_track(track_name: String, on_stage: Callable = Callable()) -> String:
 	var dir := "user://track_data/%s" % track_name
 	var marker := dir.path_join(".ready")
-	if not FileAccess.file_exists(marker):
-		var zip := ZIPReader.new()
-		# ZIPReader reads through FileAccess, so a pack inside the PCK (res://) works.
-		if zip.open(pack) != OK:
-			push_warning("track pack: cannot open " + pack)
-			return ""
-		for entry in zip.get_files():
-			if entry.ends_with("/"):
-				continue
-			var dst_path := dir.path_join(entry)
+	if FileAccess.file_exists(marker):
+		return ProjectSettings.globalize_path(dir)
+	var t0 := Time.get_ticks_msec()
+	var res_dir := "res://track_data/%s" % track_name
+	if DirAccess.dir_exists_absolute(res_dir):
+		DirAccess.make_dir_recursive_absolute(dir)
+		var files: Array[String] = []
+		_collect_files(res_dir, "", files)
+		var total_bytes := 0
+		for rel in files:
+			var probe := FileAccess.open(res_dir.path_join(rel), FileAccess.READ)
+			if probe != null:
+				total_bytes += probe.get_length()
+				probe.close()
+		var done_bytes := 0
+		var done := 0
+		var last_yield := Time.get_ticks_msec()
+		_stage(on_stage, "解压赛道 0%…", 0.0)
+		for rel in files:
+			var src_path := res_dir.path_join(rel)
+			var dst_path := dir.path_join(rel)
 			DirAccess.make_dir_recursive_absolute(dst_path.get_base_dir())
-			var data := zip.read_file(entry)
+			var src := FileAccess.open(src_path, FileAccess.READ)
+			if src == null:
+				push_warning("track pack: cannot read " + src_path)
+				return ""
+			var bytes := src.get_buffer(src.get_length())
+			src.close()
 			var out := FileAccess.open(dst_path, FileAccess.WRITE)
 			if out == null:
 				push_warning("track pack: cannot write " + dst_path)
 				return ""
-			out.store_buffer(data)
+			out.store_buffer(bytes)
 			out.close()
-		zip.close()
-		var m := FileAccess.open(marker, FileAccess.WRITE)
-		if m != null:
-			m.store_string("ok")
-			m.close()
+			done_bytes += bytes.size()
+			done += 1
+			if Time.get_ticks_msec() - last_yield > 80:
+				var frac := float(done_bytes) / maxf(float(total_bytes), 1.0)
+				_stage(on_stage, "解压赛道 %d%%…" % int(frac * 100.0), frac)
+				await get_tree().process_frame
+				last_yield = Time.get_ticks_msec()
+		_mark_ready(marker)
+		Log.info("track pack: copied %d files, %.1f MB in %d ms -> %s" % [
+			files.size(), float(total_bytes) / 1048576.0, Time.get_ticks_msec() - t0, ProjectSettings.globalize_path(dir),
+		])
+		return ProjectSettings.globalize_path(dir)
+	var pack := "res://track_data/%s_pack.zip" % track_name
+	if not FileAccess.file_exists(pack):
+		return ""
+	var zip := ZIPReader.new()
+	# ZIPReader reads through FileAccess, so a pack inside the PCK (res://) works.
+	if zip.open(pack) != OK:
+		push_warning("track pack: cannot open " + pack)
+		return ""
+	var entries := zip.get_files()
+	var total := 0
+	for entry in entries:
+		if not entry.ends_with("/"):
+			total += 1
+	var n := 0
+	_stage(on_stage, "解压赛道 0%…", 0.0)
+	for entry in entries:
+		if entry.ends_with("/"):
+			continue
+		var dst_path := dir.path_join(entry)
+		DirAccess.make_dir_recursive_absolute(dst_path.get_base_dir())
+		var data := zip.read_file(entry)
+		var out := FileAccess.open(dst_path, FileAccess.WRITE)
+		if out == null:
+			push_warning("track pack: cannot write " + dst_path)
+			return ""
+		out.store_buffer(data)
+		out.close()
+		n += 1
+		var frac := float(n) / maxf(float(total), 1.0)
+		_stage(on_stage, "解压赛道 %d%%…" % int(frac * 100.0), frac)
+		await get_tree().process_frame
+	zip.close()
+	_mark_ready(marker)
+	Log.info("track pack: extracted zip (%d files) in %d ms -> %s" % [n, Time.get_ticks_msec() - t0, ProjectSettings.globalize_path(dir)])
 	return ProjectSettings.globalize_path(dir)
 
+func _mark_ready(marker: String) -> void:
+	var m := FileAccess.open(marker, FileAccess.WRITE)
+	if m != null:
+		m.store_string("ok")
+		m.close()
+
+func _collect_files(root: String, rel: String, out: Array[String]) -> void:
+	var dir_path := root if rel == "" else root.path_join(rel)
+	var d := DirAccess.open(dir_path)
+	if d == null:
+		return
+	for f in d.get_files():
+		out.append(f if rel == "" else rel.path_join(f))
+	for sub in d.get_directories():
+		_collect_files(root, sub if rel == "" else rel.path_join(sub), out)
+
 func _load_car() -> bool:
+	var t0 := Time.get_ticks_msec()
 	var err := str(_physics.load_car(_data_path, track_radius_x, track_radius_z, track_half_width))
 	if err != "":
 		_load_error = err
+		Log.info("load_car failed: " + err)
 		push_error("rustyAC 加载失败：" + err)
 		return false
 	_physics.reset_car(_spawn_pos, _spawn_yaw)
 	_steps_total = int(_physics.get_step_count())
 	_steps_last_tick = 0
+	Log.info("load_car ok: model=%s spawn=%s yaw=%.2f in %d ms" % [_model, str(_spawn_pos), _spawn_yaw, Time.get_ticks_msec() - t0])
 	return true
 
 func _physics_process(delta: float) -> void:

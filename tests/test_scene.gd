@@ -23,13 +23,16 @@ func _run() -> void:
 		return
 	var main := scene.instantiate()
 	root.add_child(main)
-	await process_frame
-	await process_frame
 	var car = main.get_node_or_null("Car")
 	if car == null:
 		print("SCENE_FAIL no Car node")
 		quit(1)
 		return
+	# The main scene loads the car behind a loading screen (staged, yields between steps).
+	for i in 1200:
+		await process_frame
+		if car.is_loaded():
+			break
 	if not car.is_loaded():
 		print("SCENE_FAIL car not loaded: ", car.get_hud_text())
 		quit(1)

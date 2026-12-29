@@ -24,6 +24,10 @@ var _audio
 var _hud_draw
 var _first_person: bool = false
 var _car_model_visual: bool = false
+var _loading_layer: CanvasLayer
+var _loading_note: Label
+var _loading_bar: ProgressBar
+var _loading_text := ""
 
 func _ready() -> void:
 	if hud.has_signal("controls_changed"):
@@ -32,8 +36,26 @@ func _ready() -> void:
 		pick_btn.visible = false
 		pick_btn.pressed.connect(_on_pick_data)
 	_setup_controls_ui()
+	Log.info("main scene: car=%s track_mode=%s difficulty=%d" % [str(Game.car_model), str(Game.track_mode), Game.difficulty])
+	# Everything heavy (unpacking / loading Spa, loading the car, building the visuals) runs
+	# behind this screen, yielding between stages so the text can update.
+	_show_loading("准备载入…")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var t0 := Time.get_ticks_msec()
+	if car and car.has_method("load_physics"):
+		await car.load_physics(_set_loading)
+	Log.info("stage load_physics: %d ms" % (Time.get_ticks_msec() - t0))
+	_set_loading("生成赛道画面…")
+	await get_tree().process_frame
+	var t1 := Time.get_ticks_msec()
 	_setup_track()
+	Log.info("stage track visual: %d ms" % (Time.get_ticks_msec() - t1))
+	_set_loading("生成车辆画面…")
+	await get_tree().process_frame
+	var t2 := Time.get_ticks_msec()
 	_setup_car_visual()
+	Log.info("stage car visual: %d ms" % (Time.get_ticks_msec() - t2))
 	# Procedural engine sound (AC's FMOD banks are not shipped).
 	_audio = EngineAudio.new()
 	_audio.cylinders = 6
@@ -43,6 +65,68 @@ func _ready() -> void:
 	var hud_root: Control = hud.get_node("Root")
 	hud_root.add_child(_hud_draw)
 	hud_root.move_child(_hud_draw, 0)
+	await get_tree().process_frame
+	_hide_loading()
+	Log.info("main scene ready in %d ms" % (Time.get_ticks_msec() - t0))
+
+func _show_loading(text: String) -> void:
+	_loading_layer = CanvasLayer.new()
+	_loading_layer.layer = 20
+	add_child(_loading_layer)
+	var bg := ColorRect.new()
+	bg.color = Color(0.05, 0.06, 0.08)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_loading_layer.add_child(bg)
+	var v := VBoxContainer.new()
+	v.set_anchors_preset(Control.PRESET_CENTER)
+	v.offset_left = -380.0
+	v.offset_right = 380.0
+	v.offset_top = -70.0
+	v.offset_bottom = 70.0
+	_loading_layer.add_child(v)
+	var title := Label.new()
+	title.text = "Line Practice"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 38)
+	v.add_child(title)
+	_loading_note = Label.new()
+	_loading_note.text = text
+	_loading_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_loading_note.add_theme_font_size_override("font_size", 22)
+	_loading_note.add_theme_color_override("font_color", Color(0.72, 0.77, 0.84))
+	v.add_child(_loading_note)
+	_loading_bar = ProgressBar.new()
+	_loading_bar.custom_minimum_size = Vector2(0, 24)
+	_loading_bar.min_value = 0.0
+	_loading_bar.max_value = 100.0
+	_loading_bar.value = 0.0
+	_loading_bar.show_percentage = true
+	_loading_bar.indeterminate = true
+	v.add_child(_loading_bar)
+	_loading_text = text
+
+## Updates the loading screen text and (when `progress` is 0..1) the progress bar; a
+## negative `progress` makes the bar indeterminate (physics load, visual build).
+func _set_loading(text: String, progress: float = -1.0) -> void:
+	if _loading_note != null:
+		_loading_note.text = text
+	if _loading_bar != null:
+		if progress >= 0.0:
+			_loading_bar.indeterminate = false
+			_loading_bar.value = clampf(progress, 0.0, 1.0) * 100.0
+		elif not _loading_bar.indeterminate:
+			_loading_bar.indeterminate = true
+	if text != _loading_text:
+		_loading_text = text
+		if not text.contains("%"):
+			Log.info("loading: " + text)
+
+func _hide_loading() -> void:
+	if _loading_layer != null:
+		_loading_layer.queue_free()
+		_loading_layer = null
+		_loading_note = null
+		_loading_bar = null
 
 ## "键位设置" button (top right) and the rebinding panel it toggles.
 func _setup_controls_ui() -> void:

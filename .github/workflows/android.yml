@@ -22,12 +22,19 @@ jobs:
       # The editor rewrites export_presets.cfg and can switch the preset to a gradle build,
       # which crashed at startup on the phone ("Unable to setup the Godot engine"); keep the
       # prebuilt-template (non-gradle) export that CI is set up for.
-      - name: Force non-gradle export preset
+      - name: Force non-gradle export preset + unpack bundled Spa track
         run: |
           sed -i 's/^gradle_build\/use_gradle_build=true/gradle_build\/use_gradle_build=false/' export_presets.cfg
-          # bundled car data and the Spa pack are non-resource files: keep them in the PCK
+          # bundled car data and the Spa track are non-resource files: keep them in the PCK.
+          # The Spa pack is shipped as unpacked files (assets/track_data/spa/...): reading a
+          # 36 MB zip out of APK assets with ZIPReader is slow on Android, sequential file
+          # copies are not. The source zip itself stays out of the APK.
           sed -i 's|^include_filter=.*|include_filter="car_data/*, *.acd, track_data/*"|' export_presets.cfg
-          grep -n "use_gradle_build\|include_filter" export_presets.cfg
+          sed -i 's|^exclude_filter=.*|exclude_filter="track_data/*.zip"|' export_presets.cfg
+          grep -n "use_gradle_build\|include_filter\|exclude_filter" export_presets.cfg
+          rm -rf track_data/spa
+          unzip -q track_data/spa_pack.zip -d track_data/spa
+          ls -la track_data/spa | head
 
       # ---- Rust bridge for Android arm64 ------------------------------------------------
       - name: Rust 1.97.0 + aarch64-linux-android
@@ -74,22 +81,23 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Debug keystore + Godot editor settings
+      - name: Signing keystore + Godot editor settings
         run: |
-          mkdir -p "$HOME/.android" "$HOME/.config/godot"
-          keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          # One fixed keystore for every build (keystore/linepractice.keystore, committed to
+          # this personal repo): every APK has the same signer, so a new version installs
+          # over the old one without uninstalling first.
+          mkdir -p "$HOME/.config/godot"
+          KS="$GITHUB_WORKSPACE/keystore/linepractice.keystore"
+          test -f "$KS"
           cat > "$HOME/.config/godot/editor_settings-4.8.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
           export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
           export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$HOME/.android/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
+          export/android/debug_keystore = "$KS"
+          export/android/debug_keystore_user = "linepractice"
+          export/android/debug_keystore_pass = "linepractice"
           EOF
           cat "$HOME/.config/godot/editor_settings-4.8.tres"
 
@@ -106,14 +114,28 @@ jobs:
           import sys, zipfile
           z = zipfile.ZipFile("build/line-practice-mvp.apk")
           names = z.namelist()
-          need = ["assets/project.binary", "lib/arm64-v8a/librustyac_bridge.android.arm64.so", "assets/track_data/spa_pack.zip"]
-          need += ["assets/car_data/ks_porsche_911_gt3_r_2016/data.acd"]
+          need = [
+              "assets/project.binary",
+              "lib/arm64-v8a/librustyac_bridge.android.arm64.so",
+              "assets/track_data/spa/3.kn5",
+              "assets/track_data/spa/spa_helpers.kn5",
+              "assets/track_data/spa/ai/fast_lane.ai",
+              "assets/track_data/spa/data/surfaces.ini",
+              "assets/car_data/ks_porsche_911_gt3_r_2016/data.acd",
+          ]
           missing = [n for n in need if n not in names]
           scripts = [n for n in names if n.startswith("assets/scripts/")]
-          print("APK entries:", len(names), "scripts:", len(scripts), "missing:", missing)
-          if missing or not scripts:
+          stray_zip = [n for n in names if n.endswith("spa_pack.zip")]
+          print("APK entries:", len(names), "scripts:", len(scripts), "missing:", missing, "stray zip:", stray_zip)
+          if missing or not scripts or stray_zip:
               sys.exit("APK is incomplete")
           EOF
+          # Every APK must carry the same signer (unified signature, upgrades install over).
+          BT="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          "$BT/apksigner" verify --print-certs build/line-practice-mvp.apk | head -5
+          SHA=$("$BT/apksigner" verify --print-certs build/line-practice-mvp.apk | grep -m1 "SHA-256 digest" | awk '{print $NF}')
+          echo "signer SHA-256: $SHA"
+          test "$SHA" = "356dfbf078bcb6cab95a57349571eb1ac8762969cff61f89999a13f15e3e990a" || { echo "unexpected APK signer"; exit 1; }
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

@@ -92,38 +92,56 @@ cp target/release/rustyac_bridge.dll ../../addons/rustyac_physics/bin/rustyac_br
 ## 测试
 
 ```bash
-# 扩展冒烟测试：加载车 → 1 秒正好 333 步 → 全油门 6 秒（GT86 沥青 78 km/h，911 GT3 R 134 km/h）
-# → 手柄辅助（134 km/h 满舵被收到 0.34）→ 刹停 → 手柄线性转向 → 草地起步（抓地 0.6）→ 每步耗时
+# 扩展冒烟测试：加载车 → 1 秒正好 333 步 → 全油门 6 秒（沥青 78 km/h）→ 刹停
+# → 手柄线性转向 → 同条件草地起步（54 km/h，验证 [GRASS] 表面真的被轮胎读到）→ 每步耗时
 godot --headless --path . -s tests/test_rustyac.gd -- --car=ks_toyota_gt86
-godot --headless --path . -s tests/test_rustyac.gd -- --car=ks_porsche_911_gt3_r_2016
 
-# 端到端（椭圆地面）：加载真实主场景，纯追踪转向沿椭圆跑 10 秒（全程不出界）
+# 端到端（椭圆地面）：加载真实主场景（含加载页/异步加载），纯追踪转向沿椭圆跑 10 秒
 godot --headless --fixed-fps 60 --path . -s tests/test_scene.gd -- --no-track
 
-# Spa：载入真实赛道物理（约 6 s）→ 停在 START 车位 → 0.7 油门 6 秒（55.7 km/h）
-# → 用物理网格建出 588,295 三角形 / 21 个表面 → 打印每步耗时
-godot --headless --path . -s tests/test_spa.gd
+# Spa：载入真实赛道物理（桌面 AC 安装 6 s；预建网格的赛道包 0.16 s）→ 停在 START 车位
+# → 0.7 油门 6 秒（55.7 km/h）→ 用物理网格建出 588,295 三角形 / 21 个表面
+godot --headless --path . -s tests/test_spa.gd -- --track=<赛道文件夹>
 
-# 手柄/键位单元测试（无需手柄）：扳机校准、厂商识别、AC 默认键位、假手柄 poll
+# 手柄/键位单元测试（无需手柄）
 godot --headless --path . -s tests/test_gamepad.gd
+
+# 给赛道包重建 AI 线查找网格（桌面工具，输出写回 <track>/ai/fast_lane.ai）
+cargo run --release --example prebuild_ai_grid -- <track folder>
 ```
 
-## 安卓（GitHub Actions 打包）
+## 安卓（GitHub Actions 打包，统一签名）
 
-> v0.3.0 的 APK 在手机上启动报 “Unable to setup the Godot engine! Aborting...”：编辑器打开工程后把 `export_presets.cfg` 改成了 `use_gradle_build=true`，CI 里的 gradle 构建产物启动失败。v0.4.0 起预设改回非 gradle 的预编译模板导出，CI 在导出前也会强制把 `use_gradle_build` 改成 `false`，避免编辑器再改坏。
-
-
-本机不需要装 Android SDK/NDK，打包全在 GitHub Actions 里做（`.github/workflows/android.yml`）：
+本机不需要装 Android SDK/NDK，打包在 GitHub Actions 里做（`.github/workflows/android.yml`）：
 
 - 触发：push 到 `main`、推送 `v*` tag、或在 Actions 页手动 `workflow_dispatch`。
-- 流程：Rust 1.97.0 + `aarch64-linux-android` + NDK r27c 编出 `rustyac_bridge.android.arm64.so` → 下载 Godot 4.8 Linux 编辑器和导出模板 → JDK 17 + debug keystore → `godot --headless --export-debug "Android" build/line-practice-mvp.apk` → 上传 artifact `line-practice-mvp-apk`；推 `v*` tag 时自动挂到 Release。
-- 产物：debug 签名的 `line-practice-mvp.apk`（仅 arm64-v8a，包名 `com.linepractice.mvp`）。手机上装之前允许未知来源。
+- 流程：解包 `track_data/spa_pack.zip` 到 `track_data/spa/`（APK 里放未压缩的单文件，见下）→ Rust 1.97.0 + `aarch64-linux-android` + NDK r27c 编出 `librustyac_bridge.android.arm64.so` → Godot 4.8 Linux + 导出模板 → JDK 17 → 用仓库里固定的 `keystore/linepractice.keystore` 签名 → `godot --headless --export-debug "Android" build/line-practice-mvp.apk` → 校验 APK 内容（`project.binary`、脚本、`.so`、车辆数据、Spa 文件）和签名指纹 → 上传 artifact `line-practice-mvp-apk`；推 `v*` tag 时自动挂到 Release。
+- **统一签名**：所有构建都用 `keystore/linepractice.keystore`（别名 `linepractice`，口令 `linepractice`，个人自用；SHA-256 `35:6D:FB:F0:78:BC:B6:CA:B9:5A:57:34:95:71:EB:1A:C8:76:29:69:CF:F6:1F:89:99:9A:13:F1:5E:3E:99:0A`）。CI 会校验签名指纹，指纹不对直接失败。以后新版本可以直接覆盖安装，不用先卸载。
+  - v0.5.0 及以前是 CI 每次随机生成的 debug 密钥签的，**装 v0.6.0 前需要卸载一次旧版**；之后就不用再卸了。
+- 产物：debug 构建的 `line-practice-mvp.apk`（仅 arm64-v8a，包名 `com.linepractice.mvp`）。手机上装之前允许未知来源。
 
-首次在手机上运行：装好 APK 直接打开 → 主界面选难度 / 车辆 → 开始练习，无需任何额外文件（内置 8 辆车的 `data.acd`，首次启动自动释放到 `user://car_data/`）。若想换内置列表之外的车，桌面版里可以用『选择 data.acd』按钮导入该车的 `data.acd`。
+### 手机端加载流程（先解压，带进度条）
+
+点「开始练习」后先显示加载页：进度条先按字节显示「解压赛道 xx%」（首次进 Spa 把 `assets/track_data/spa/` 复制到 `user://track_data/spa/`，约 78 MB，只做一次），之后「载入赛道物理…」「生成赛道画面…」「生成车辆画面…」。
+
+- 之前手机上要等约 5 分钟，原因是 AC 的 `ai/fast_lane.ai` 是 version 7 但没有存查找网格，rustyAC 每次加载都要现算（`InterpolatingSpline::build_grid`：10 m 网格逐格扫描全部 4470 个点，桌面 5.8 s，手机慢几十倍）。现在 `native/rustyac_bridge/examples/prebuild_ai_grid.rs` 在桌面把网格算好写回 `fast_lane.ai`（411 KB → 2.77 MB）打进赛道包：桌面 `load_track` 6.0 s → **0.16 s**，手机端只剩解析文件。
+- 赛道包在 APK 里改成未打包的独立文件（`track_data/spa/3.kn5` 等，CI 导出前解压），GDScript 顺序整文件复制；不再在 Android 上从 APK assets 里用 `ZIPReader` 随机读 36 MB zip（那会反复解压整包）。源码目录里仍保留 `track_data/spa_pack.zip`，编辑器/桌面找不到 AC 安装时走 zip 路径。
+- 画面网格构建改用 Rust `Vec` 一次性转成 `PackedVector3Array`（不再逐顶点跨引擎调用），Spa 588,295 三角形约 0.1 s（桌面）。
+
+### 内置日志（文本文件）
+
+`scripts/log.gd`（autoload `Log`）用 Godot 的 `Logger` 把 `print`、`push_warning`、`push_error`、脚本错误以及 Rust 扩展的 `godot_print!` 全部写进文本文件：
+
+- `user://logs/lp_YYYYMMDD_HHMMSS.log`（保留最近 8 次运行），开头写版本、系统、机型、CPU、屏幕、渲染器、显卡、目录。
+- 安卓上同时镜像到 `/storage/emulated/0/Android/data/com.linepractice.mvp/files/logs/`（应用自己的外部目录，不需要权限，USB / 文件管理器 / adb 可取）。
+- 主界面「日志」按钮：显示日志路径和最后 400 行，可「复制日志到剪贴板」直接发出来。
+- 日志里记录每个加载阶段耗时（解压/复制、`load_track` 及 rustyAC 的加载报告、车辆、赛道画面、车辆画面）和总耗时。
+
+首次在手机上运行：装好 APK 直接打开 → 主界面选难度 / 车辆 / 赛道 → 开始练习，无需任何额外文件（内置 8 辆车的 `data.acd` + Spa 赛道包）。
 
 说明与未验证项：
 
-- 桌面端可以用同一个按钮走一遍这个流程（文件选择器选 `data.acd`），但安卓真机**还没跑过**，CI 只能证明 APK 能编出来。
+- 安卓真机**还没跑过**，CI 只能证明 APK 能编出来；如果还有问题，主界面「日志」复制发我。
 - 手机 333 Hz 下每帧 5~6 步，桌面单步约 12~16 µs，手机耗时、发热、续航待真机实测。
 - 换车：改 `scripts/car_controller.gd` 的 `car_model`（或 `--car=`），并选对应车的 `data.acd`；选的文件统一存成该车型目录下的 `data.acd`。
 
