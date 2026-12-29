@@ -101,7 +101,14 @@ func _run() -> int:
 			if lname.contains(k):
 				drop = true
 				break
-		if drop and not keep_all:
+		# Decals that do not survive a plain import (rubbered racing line / brake marks
+		# 'groove', baked AO overlays, test planes): left out in every quality tier.
+		var always_drop := false
+		for k in ["groove", "new_ao", "transp", "diss"]:
+			if lname.contains(k):
+				always_drop = true
+				break
+		if always_drop or (drop and not keep_all):
 			continue
 		if not keep_all and not keep and ratio < 0.999 and indices.size() / 3 > 400:
 			var s: Dictionary = bridge.simplify_mesh(verts, normals, uvs, indices, ratio)
@@ -181,9 +188,16 @@ func _run() -> int:
 							tex_count += 1
 					tex_file = str(tex_hash.get(key, ""))
 		var sec := "mesh_%d" % mesh_idx
+		# Asphalt reads too dark with plain albedo (AC's shader adds sky reflection):
+		# lift the road / kerb / line materials a little for the bright AC daytime look.
+		var out_color := color
+		if lname.contains("asph") or lname.contains("road-ext") or lname.contains("line") or lname.contains("kerb") or lname.contains("curb"):
+			out_color = Color(color.r * 1.45, color.g * 1.45, color.b * 1.5, color.a)
+		elif lname.contains("grass") or lname.contains("trees") or lname.contains("bushes") or lname.contains("grails"):
+			out_color = Color(color.r * 1.15, color.g * 1.15, color.b * 1.15, color.a)
 		manifest.set_value(sec, "file", mrel)
 		manifest.set_value(sec, "tex", tex_file)
-		manifest.set_value(sec, "color", color)
+		manifest.set_value(sec, "color", out_color)
 		manifest.set_value(sec, "alpha", alpha)
 		manifest.set_value(sec, "unshaded", unshaded)
 		total_tris += indices.size() / 3

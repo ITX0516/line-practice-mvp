@@ -161,7 +161,7 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         // `ksMultilayer`: txDiffuse is only the base layer; txMask's R/G/B/A channels blend
         // txDetailR/G/B/A over it (AC's multi-layer track shader: e.g. Spa's huge ground
         // plane is tarmac/soil picked by its mask). Composite the layers on the CPU once.
-        if m.shader.game_text().contains("Multilayer") {
+        if m.shader == "ksMultilayer" {
             if let Some(tex) = build_multilayer(&kn5, &mut reader, m) {
                 mat.set_texture(TextureParam::ALBEDO, &tex);
                 has_texture = true;
