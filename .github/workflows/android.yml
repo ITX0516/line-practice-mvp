@@ -131,6 +131,11 @@ jobs:
           missing = [n for n in need if n not in names]
           scripts = [n for n in names if n.startswith("assets/scripts/")]
           sounds = [n for n in names if n.startswith("assets/sounds/engine/")]
+          so = z.read("lib/arm64-v8a/librustyac_bridge.android.arm64.so")
+          bad_libs = [l for l in [b"libstdc++.so", b"libc++_shared.so"] if l in so]
+          print("bridge .so needs:", [l.decode() for l in bad_libs] or "system libs only")
+          if bad_libs:
+              sys.exit("Android bridge .so links a C++ runtime that is not on Android")
           stray_zip = [n for n in names if n.endswith("spa_pack.zip")]
           print("APK entries:", len(names), "scripts:", len(scripts), "sounds:", len(sounds), "missing:", missing, "stray zip:", stray_zip)
           if missing or not scripts or len(sounds) < 9 or stray_zip:

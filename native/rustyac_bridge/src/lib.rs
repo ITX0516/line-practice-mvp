@@ -777,6 +777,7 @@ impl RustyACCar {
     /// Simplifies a mesh with meshoptimizer (`meshopt::simplify`): returns `verts`, `normals`,
     /// `uvs`, `indices` (compacted) and `tris`. Used by `tools/export_spa_visual.gd` to build
     /// the phone's compact track visual pack. `ratio` 1.0 returns the mesh unchanged.
+    #[cfg(not(target_os = "android"))]
     #[func]
     fn simplify_mesh(
         &self,
@@ -855,6 +856,26 @@ impl RustyACCar {
         let tris = (oi.len() / 3) as i64;
         out.set("indices", &Variant::from(PackedInt32Array::from(oi)));
         out.set("tris", tris);
+        out
+    }
+
+    /// Android stub: the exporter runs on the desktop only; returns the mesh unchanged.
+    #[cfg(target_os = "android")]
+    #[func]
+    fn simplify_mesh(
+        &self,
+        verts: PackedVector3Array,
+        normals: PackedVector3Array,
+        uvs: PackedVector2Array,
+        indices: PackedInt32Array,
+        _ratio: f32,
+    ) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        out.set("tris", (indices.len() / 3) as i64);
+        out.set("verts", &Variant::from(verts));
+        out.set("normals", &Variant::from(normals));
+        out.set("uvs", &Variant::from(uvs));
+        out.set("indices", &Variant::from(indices));
         out
     }
 
