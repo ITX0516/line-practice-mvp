@@ -38,6 +38,12 @@ var _chase_snap := true
 var _prev_local_vel := Vector3.ZERO
 var _g_local := Vector3.ZERO
 var _start_pos := Vector3.INF
+## Last pose on a valid track surface (asphalt/kerbs): RESET and the falling auto-reset put
+## the car back there instead of the start grid.
+var _last_safe_pos := Vector3.INF
+var _last_safe_yaw := 0.0
+var _safe_timer := 0.0
+var _pad_was_active := false
 var _car_model_visual: bool = false
 var _loading_layer: CanvasLayer
 var _loading_note: Label
@@ -225,12 +231,32 @@ func _setup_touch_ui() -> void:
 	_ios_ui.auto_toggled.connect(_on_auto_toggled)
 	_ios_ui.reset_pressed.connect(_reset_car)
 
-## RESET button / falling off the map: back to the track spawn slot.
+## RESET button / falling off the map: back to the last on-track pose (or the spawn slot
+## when the car has never been on a valid surface).
 func _reset_car() -> void:
-	if car and car.has_method("reset_car"):
+	if car == null:
+		return
+	if _last_safe_pos != Vector3.INF and car.has_method("reset_to"):
+		car.reset_to(_last_safe_pos, _last_safe_yaw)
+		Log.info("car reset to last track pose %s yaw %.2f" % [str(_last_safe_pos), _last_safe_yaw])
+	elif car.has_method("reset_car"):
 		car.reset_car()
-		_chase_snap = true
 		Log.info("car reset to spawn")
+	_chase_snap = true
+	_prev_local_vel = Vector3.ZERO
+	_g_local = Vector3.ZERO
+
+## Gamepad buttons / sticks: hide the touch controls while the pad is in use.
+func _poll_gamepad_activity() -> bool:
+	var pads: PackedInt32Array = Input.get_connected_joypads()
+	for dev in pads:
+		for b in range(0, 32):
+			if Input.is_joy_button_pressed(dev, b):
+				return true
+		for a in [JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y, JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y, JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT]:
+			if absf(Input.get_joy_axis(dev, a)) > 0.25:
+				return true
+	return false
 
 func _on_auto_toggled(on: bool) -> void:
 	if car and car.has_method("set_auto_gearbox"):
@@ -401,13 +427,25 @@ func _process(delta: float) -> void:
 		# Fresh interpolated car pose first, so the camera and the car model agree this frame.
 		if car.has_method("update_visual"):
 			car.update_visual()
-		# Fell through the ground or drove far outside the track: put the car back on the grid.
+		# Remember the last pose on a valid track surface, and put the car back there when it
+		# falls off the world (drove through a gap in the barriers) or gets far away.
 		if not st.is_empty() and car.has_method("is_loaded") and car.is_loaded():
 			var pos: Vector3 = car.global_position
 			if _start_pos == Vector3.INF:
 				_start_pos = pos
-			elif pos.y < _start_pos.y - 30.0 or pos.distance_to(_start_pos) > 2200.0:
-				Log.info("car lost (pos=%s), resetting" % str(pos))
+			var vel: Vector3 = st.get("velocity", Vector3.ZERO)
+			var upright: bool = car.global_transform.basis.y.y > 0.5
+			_safe_timer += delta
+			if _safe_timer > 0.2:
+				_safe_timer = 0.0
+				if bool(st.get("on_track", false)) and upright and absf(vel.y) < 2.0:
+					var fwd: Vector3 = -car.global_transform.basis.z
+					_last_safe_pos = pos
+					_last_safe_yaw = atan2(-fwd.x, -fwd.z)
+			var falling: bool = vel.y < -3.0 and pos.y < _last_safe_pos.y - 1.5
+			var lost: bool = pos.y < _last_safe_pos.y - 12.0 or pos.distance_to(_start_pos) > 2200.0
+			if falling or lost:
+				Log.info("car lost (pos=%s vel=%s), resetting" % [str(pos), str(vel)])
 				_reset_car()
 		_update_gforces(delta, st)
 		if car.has_method("consume_camera_toggle") and car.consume_camera_toggle():
@@ -431,6 +469,11 @@ func _process(delta: float) -> void:
 			_hud_draw.set_state(st)
 		if _ios_ui != null:
 			_ios_ui.set_state(st)
+	if _ios_ui != null:
+		var pad_active: bool = _poll_gamepad_activity()
+		if pad_active and not _pad_was_active:
+			_ios_ui.set_pad_active(true)
+		_pad_was_active = pad_active
 	if _ios_ui != null and car and car.has_method("set_touch_controls"):
 		car.set_touch_controls(_ios_ui.steer, _ios_ui.throttle, _ios_ui.brake,
 			1.0 if _ios_ui.handbrake else 0.0, _ios_ui.consume_gear_up(), _ios_ui.consume_gear_down())

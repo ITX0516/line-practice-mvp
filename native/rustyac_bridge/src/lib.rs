@@ -1127,8 +1127,12 @@ impl RustyACCar {
                 let ac = godot_to_ac_pos(sim.curr_pos);
                 oval.on_track(ac.x, ac.z)
             }
-            // A real track decides validity through its own surfaces; no oval flag here.
-            None => true,
+            // A real track: on the track when all four tyres stand on valid track surfaces
+            // (asphalt / kerbs; grass, gravel and the void count as off track).
+            None => chassis
+                .tyres
+                .iter()
+                .all(|t| t.surface_def.as_ref().is_some_and(|s| s.is_valid_track)),
         };
         d.set("on_track", on_track);
         d

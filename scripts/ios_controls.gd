@@ -30,6 +30,9 @@ var brake := 0.0
 var handbrake := false
 var auto_gearbox := true
 var enabled := true
+## Touch controls (wheel, pedals, buttons). Hidden while a gamepad is being used; the HUD
+## stays. A touch on the screen brings them back.
+var controls_visible := true
 
 # ---- settings (ACSettings defaults) ----
 var steer_sensitivity := 1.0
@@ -117,6 +120,14 @@ func set_enabled(on: bool) -> void:
 	enabled = on
 	if not on:
 		_release_all()
+
+## A gamepad button / stick was used: hide the touch controls (the HUD stays). Any touch on
+## the screen shows them again.
+func set_pad_active(active: bool) -> void:
+	if active and controls_visible:
+		controls_visible = false
+		_release_all()
+		queue_redraw()
 
 func _release_all() -> void:
 	_touch_widget.clear()
@@ -219,6 +230,17 @@ func _consume_event() -> void:
 func _input(event: InputEvent) -> void:
 	if not enabled or not visible:
 		return
+	if not controls_visible:
+		# Gamepad mode: the first touch on the screen brings the touch controls back.
+		if event is InputEventScreenTouch and event.pressed:
+			controls_visible = true
+			queue_redraw()
+			_consume_event()
+		elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			if Time.get_ticks_msec() - _last_touch_ms >= 1000:
+				controls_visible = true
+				queue_redraw()
+		return
 	if event is InputEventScreenTouch:
 		_last_touch_ms = Time.get_ticks_msec()
 		if event.pressed:
@@ -241,6 +263,8 @@ func _input(event: InputEvent) -> void:
 		_on_drag(-1, event.position)
 
 func _widget_at(pos: Vector2) -> String:
+	if not controls_visible:
+		return ""
 	_layout()
 	for item in [
 		["menu", _r_menu], ["camera", _r_camera], ["auto", _r_auto],
@@ -394,6 +418,13 @@ func _draw() -> void:
 		return
 	_layout()
 	var u := _u
+	if controls_visible:
+		_draw_controls(u)
+	# ---- HUD ----
+	if hud_visible:
+		_draw_hud(u)
+
+func _draw_controls(u: float) -> void:
 	# ---- steering wheel (bottom left) ----
 	var c := _r_wheel.get_center()
 	var r := _r_wheel.size.x * 0.5
@@ -420,9 +451,6 @@ func _draw() -> void:
 	_draw_button(_r_reset, "RESET", u, _btn_pressed("reset"))
 	_draw_button(_r_camera, "CAMERA", u, _btn_pressed("camera"))
 	_draw_button(_r_menu, "MENU", u, _btn_pressed("menu"))
-	# ---- HUD ----
-	if hud_visible:
-		_draw_hud(u)
 
 func _btn_pressed(name_: String) -> bool:
 	for k in _pressed_btn:

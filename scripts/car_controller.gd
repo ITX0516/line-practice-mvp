@@ -448,6 +448,14 @@ func reset_car() -> void:
 		_steps_total = int(_physics.get_step_count())
 		_steps_last_tick = 0
 
+## Puts the car back on the track at a given pose (last on-track position / yaw), repairing
+## it like a reset does.
+func reset_to(pos: Vector3, yaw: float) -> void:
+	if _loaded:
+		_physics.reset_car(pos, yaw)
+		_steps_total = int(_physics.get_step_count())
+		_steps_last_tick = 0
+
 func is_loaded() -> bool:
 	return _loaded
 
