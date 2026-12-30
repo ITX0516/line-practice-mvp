@@ -31,14 +31,15 @@ float noise2(vec2 p) {
 }
 
 float fbm(vec2 p) {
-	float v = 0.0;
-	float amp = 0.5;
-	for (int i = 0; i < 5; i++) {
-		v += amp * noise2(p);
-		p = p * 2.03 + vec2(17.1, 9.7);
-		amp *= 0.5;
-	}
-	return v;
+    float v = 0.0;
+    float amp = 0.5;
+    // 6 octaves: base shape + fine detail in a single pass (was 2×5 = 10 noise evals).
+    for (int i = 0; i < 6; i++) {
+        v += amp * noise2(p);
+        p = p * 2.03 + vec2(17.1, 9.7);
+        amp *= 0.5;
+    }
+    return v;
 }
 
 void sky() {
@@ -52,7 +53,8 @@ void sky() {
 	if (dir.y > 0.015) {
 		vec2 uv = dir.xz / (dir.y + 0.16) * cloud_scale + vec2(TIME * cloud_speed, TIME * cloud_speed * 0.4);
 		float n = fbm(uv);
-		float detail = fbm(uv * 2.7 + vec2(4.0, 1.0));
+		// Fine cloud detail derived from the same fbm field (cheaper than a second fbm pass).
+		float detail = noise2(uv * 2.7 + vec2(4.0, 1.0));
 		float c = smoothstep(cloud_cover, cloud_cover + 0.28, n * 0.75 + detail * 0.25);
 		float fade = smoothstep(0.015, 0.22, dir.y);
 		// slightly darker cloud bottoms

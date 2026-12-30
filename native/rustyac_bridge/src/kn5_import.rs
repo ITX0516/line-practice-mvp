@@ -389,7 +389,7 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
             let rv = verts_raw.get(i).unwrap();
             let nv = normals_raw.get(i).unwrap();
             let p = apply_point(&world, [rv.x, rv.y, rv.z]);
-            let mut n = apply_dir(&world, [nv.x, nv.y, nv.z]);
+            let n = apply_dir(&world, [nv.x, nv.y, nv.z]);
             let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             let n = if len > 1e-9 {
                 [n[0] / len, n[1] / len, n[2] / len]
@@ -466,7 +466,7 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         let local_transform = ac_axes_to_godot_transform(matrix_to_transform3d(&kn5_node.matrix));
         let node_name = kn5_node.name.game_text();
         // One Node3D for this kn5 node; children are MeshInstance3Ds (one per material).
-        let mut node3d = Node3D::new_gd();
+        let mut node3d = Node3D::new_alloc();
         node3d.set_name(&StringName::from(format!("{base_name}_{node_name}").as_str()));
         node3d.set_transform(local_transform);
         parent.add_child(&node3d);

@@ -10,3 +10,5 @@ var difficulty: int = -1
 ## Track visual quality: "lite" (精简版), "perf" (性能版: full geometry, lower-res textures),
 ## "full" (完整版: full geometry + original textures, imported separately).
 var track_quality: String = "lite"
+## Render quality preset: "low" (影子关闭/短距, 无泛光), "med" (默认), "high" (影子远距, 泛光开).
+var render_quality: String = "med"

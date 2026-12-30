@@ -59,6 +59,7 @@ func _ready() -> void:
 		pick_btn.pressed.connect(_on_pick_data)
 	_setup_controls_ui()
 	_setup_touch_ui()
+	_apply_render_quality()
 	Log.info("main scene: car=%s track_mode=%s difficulty=%d touch_ui=%s" % [str(Game.car_model), str(Game.track_mode), Game.difficulty, str(_touch_ui)])
 	# Everything heavy (unpacking / loading Spa, loading the car, building the visuals) runs
 	# behind this screen, yielding between stages so the text can update.
@@ -475,3 +476,39 @@ func _process(delta: float) -> void:
 	if _ios_ui != null and car and car.has_method("set_touch_controls"):
 		car.set_touch_controls(_ios_ui.steer, _ios_ui.throttle, _ios_ui.brake,
 			1.0 if _ios_ui.handbrake else 0.0, _ios_ui.consume_gear_up(), _ios_ui.consume_gear_down())
+
+## Apply the render quality preset ("low"/"med"/"high") to the environment and shadows.
+## low: shadows disabled, no bloom/glow. med: shadows to 140 m, bloom on (scene defaults).
+## high: shadows to 240 m, stronger glow.
+func _apply_render_quality() -> void:
+	var env := get_node_or_null("WorldEnvironment")?.environment
+	if env == null:
+		return
+	var q := Game.render_quality
+	match q:
+		"low":
+			env.glow_enabled = false
+			env.fog_enabled = false
+		"med":
+			env.glow_enabled = true
+			env.fog_enabled = true
+		"high":
+			env.glow_enabled = true
+			env.fog_enabled = true
+			env.glow_intensity = 0.45
+			env.glow_bloom = 0.10
+	var sun := get_node_or_null("Sun")
+	if sun != null:
+		match q:
+			"low":
+				sun.shadow_enabled = false
+			"med":
+				sun.shadow_enabled = true
+				sun.directional_shadow_max_distance = 140.0
+				sun.directional_shadow_split_1 = 0.15
+				sun.directional_shadow_split_2 = 0.35
+			"high":
+				sun.shadow_enabled = true
+				sun.directional_shadow_max_distance = 240.0
+				sun.directional_shadow_split_1 = 0.12
+				sun.directional_shadow_split_2 = 0.30
