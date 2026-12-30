@@ -12,12 +12,22 @@ permissions:
 env:
   GODOT_VERSION: "4.8-stable"
   NDK_VERSION: "27.2.12479018"
+  CARGO_BUILD_JOBS: "2"
 
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Cache Rust dependencies and target builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/rustyac_bridge/target
+          key: android-host-rust197-${{ runner.os }}-${{ hashFiles('native/rustyac_bridge/Cargo.lock') }}
 
       # The editor rewrites export_presets.cfg and can switch the preset to a gradle build,
       # which crashed at startup on the phone ("Unable to setup the Godot engine"); keep the
@@ -56,7 +66,7 @@ jobs:
           export CXX_aarch64_linux_android="$TC/aarch64-linux-android24-clang++"
           export AR_aarch64_linux_android="$TC/llvm-ar"
           cd native/rustyac_bridge
-          cargo build --release --target aarch64-linux-android
+          cargo build --locked --release --target aarch64-linux-android
           # Android GDExtension libraries must be named lib*.so: the exporter skips any
           # other name AND then packs no game files at all (empty assets -> the APK aborts
           # on the phone with "Unable to setup the Godot engine!").
@@ -75,6 +85,27 @@ jobs:
           unzip -q /tmp/templates.tpz -d /tmp/tpl
           mv /tmp/tpl/templates/* "$HOME/.local/share/godot/export_templates/4.8.stable/"
           chmod +x "$HOME/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+
+      # Run the real project against a host extension before producing an APK.
+      - name: Build Linux validation extension
+        run: |
+          cd native/rustyac_bridge
+          cargo build --locked --release --target x86_64-unknown-linux-gnu
+          cp target/x86_64-unknown-linux-gnu/release/librustyac_bridge.so \
+             ../../addons/rustyac_physics/bin/librustyac_bridge.linux.x86_64.so
+
+      - name: Verify scripts, bundles, physics and mobile scenario
+        shell: pwsh
+        run: |
+          ./tools/verify.ps1 -Godot "$env:HOME/godot/Godot_v${{ env.GODOT_VERSION }}_linux.x86_64"
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification
+          path: .local/verification/
+          if-no-files-found: ignore
 
       - name: JDK 17
         uses: actions/setup-java@v4
@@ -105,7 +136,7 @@ jobs:
       - name: Export debug APK
         run: |
           GODOT="$HOME/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
-          "$GODOT" --headless --path . --import || true
+          "$GODOT" --headless --path . --import
           mkdir -p build
           "$GODOT" --headless --path . --export-debug "Android" build/line-practice-mvp.apk
           ls -la build
@@ -123,6 +154,8 @@ jobs:
               "assets/track_data/spa/ai/fast_lane.ai",
               "assets/track_data/spa/data/surfaces.ini",
               "assets/track_data/spa_visual/manifest.cfg",
+              "assets/track_data/spa_visual/bundle.cfg",
+              "assets/track_data/spa/bundle.cfg",
               "assets/track_data/spa_visual/mesh/m000.bin",
               "assets/track_data/spa_visual/tex/t000.tex",
               "assets/track_data/spa_visual_perf/manifest.cfg",
@@ -149,12 +182,17 @@ jobs:
           SHA=$("$BT/apksigner" verify --print-certs build/line-practice-mvp.apk | grep -m1 "SHA-256 digest" | awk '{print $NF}')
           echo "signer SHA-256: $SHA"
           test "$SHA" = "356dfbf078bcb6cab95a57349571eb1ac8762969cff61f89999a13f15e3e990a" || { echo "unexpected APK signer"; exit 1; }
+          sha256sum build/line-practice-mvp.apk > build/SHA256SUMS
+          git rev-parse HEAD > build/source-commit.txt
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: line-practice-mvp-apk
-          path: build/*.apk
+          path: |
+            build/*.apk
+            build/SHA256SUMS
+            build/source-commit.txt
           if-no-files-found: error
 
       - name: Attach APK to release (tag pushes)

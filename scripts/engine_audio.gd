@@ -43,6 +43,23 @@ var _rpm_smooth: float = 900.0
 var _load_smooth: float = 0.0
 var _ready_ok: bool = false
 
+func _exit_tree() -> void:
+	shutdown()
+
+func shutdown() -> void:
+	# Release looping playback before scene teardown (also when returning to the menu).
+	for player: AudioStreamPlayer in _on_players + _off_players:
+		if is_instance_valid(player):
+			player.stop()
+			player.stream = null
+	if is_instance_valid(_skid_player):
+		_skid_player.stop()
+		_skid_player.stream = null
+	_on_players.clear()
+	_off_players.clear()
+	_skid_player = null
+	_ready_ok = false
+
 func _ready() -> void:
 	for def in ON_LAYERS:
 		var p := _make_player(DIR + String(def["file"]))

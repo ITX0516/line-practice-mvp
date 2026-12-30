@@ -120,7 +120,7 @@ func _find_data(model: String) -> String:
 	if direct != "":
 		return direct
 	var local := ProjectSettings.globalize_path("res://car_data/%s/data" % model)
-	if DirAccess.dir_exists_absolute(local):
+	if DirAccess.dir_exists_absolute(local) or FileAccess.file_exists(local.get_base_dir().path_join("data.acd")):
 		return local
 	var roots := PackedStringArray()
 	var env_root := OS.get_environment("AC_ROOT")

@@ -9,6 +9,8 @@ const IosControls := preload("res://scripts/ios_controls.gd")
 ## First-person eye in the car's local frame (Godot: -Z forward, +X right): a hood camera
 ## just above the bonnet at the windshield base, looking over the front of the car.
 @export var eye: Vector3 = Vector3(0.0, 1.00, -0.80)
+## Debug: print interior-part match results and per-frame steer/gear animation state.
+@export var debug_interior: bool = false
 
 @onready var car: Node3D = $Car
 @onready var camera: Camera3D = $Camera3D
@@ -44,6 +46,10 @@ var _last_safe_yaw := 0.0
 var _safe_timer := 0.0
 var _pad_was_active := false
 var _car_model_visual: bool = false
+## Original KN5 steering pivots and their rest transforms. Driver/shift animations
+## require the original animation assets and remain separate pending work.
+var _steering_parts: Array[Node3D] = []
+var _steering_rest: Array[Transform3D] = []
 var _loading_layer: CanvasLayer
 var _loading_note: Label
 var _loading_bar: ProgressBar
@@ -76,7 +82,7 @@ func _ready() -> void:
 	_set_loading("生成赛道画面…")
 	await get_tree().process_frame
 	var t1 := Time.get_ticks_msec()
-	_setup_track()
+	await _setup_track()
 	Log.info("stage track visual: %d ms" % (Time.get_ticks_msec() - t1))
 	_set_loading("生成车辆画面…")
 	await get_tree().process_frame
@@ -263,6 +269,8 @@ func _on_auto_toggled(on: bool) -> void:
 		car.set_auto_gearbox(on)
 
 func _back_to_menu() -> void:
+	if _audio != null:
+		_audio.shutdown()
 	get_tree().change_scene_to_file("res://scenes/menu.tscn")
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -302,10 +310,10 @@ func _setup_track() -> void:
 	if tris <= 0 and car.has_method("build_track_pack_visual"):
 		var pack_map := {"lite": "spa_visual", "perf": "spa_visual_perf", "full": "spa_visual_full"}
 		var pack_name: String = pack_map.get(Game.track_quality, "spa_visual")
-		tris = int(car.build_track_pack_visual(track_node, pack_name))
+		tris = int(await car.build_track_pack_visual(track_node, pack_name))
 		if tris <= 0 and pack_name != "spa_visual":
 			Log.info("track visual: %s pack not found, falling back to lite" % pack_name)
-			tris = int(car.build_track_pack_visual(track_node, "spa_visual"))
+			tris = int(await car.build_track_pack_visual(track_node, "spa_visual"))
 		if tris > 0:
 			print("track visual: pack %s %d tris in %d ms" % [pack_name, tris, Time.get_ticks_msec() - t0])
 	if tris <= 0:
@@ -337,8 +345,28 @@ func _setup_car_visual() -> void:
 				child.queue_free()
 		_car_model_visual = true
 		print("car visual: kn5 %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
+		_find_interior_parts(model)
 	else:
 		model.free()
+
+## Importer metadata identifies authored pivots, including dummy parents (STEER_HR/LR).
+func _find_interior_parts(model: Node3D) -> void:
+	_steering_parts.clear()
+	_steering_rest.clear()
+	for child: Node in model.get_children():
+		if child is Node3D and str(child.get_meta("ac_part", "")) == "steering":
+			_steering_parts.append(child)
+			_steering_rest.append(child.transform)
+	if debug_interior:
+		print("interior: %d authored steering pivots" % _steering_parts.size())
+
+## rustyAC render/car.rs rotates the original pivot around AC +Z using the actual
+## physics steering-wheel angle. AC +Z becomes Godot -Z in the converted local frame.
+func _update_interior(st: Dictionary) -> void:
+	var angle: float = float(st.get("steer_angle_rad", 0.0))
+	var rotation: Transform3D = Transform3D(Basis(Vector3.FORWARD, angle), Vector3.ZERO)
+	for i: int in _steering_parts.size():
+		_steering_parts[i].transform = _steering_rest[i] * rotation
 
 func _on_controls(steer: float, throttle: float, brake: float) -> void:
 	if car and car.has_method("set_controls"):
@@ -461,6 +489,7 @@ func _process(delta: float) -> void:
 		if hint_label.text != hint:
 			hint_label.text = hint
 	if not st.is_empty():
+		_update_interior(st)
 		if _audio:
 			_audio.update_engine(delta, float(st.get("rpm", 900.0)), float(st.get("gas", 0.0)),
 				float(st.get("slip", 0.0)), bool(st.get("on_track", true)))
@@ -481,7 +510,10 @@ func _process(delta: float) -> void:
 ## low: shadows disabled, no bloom/glow. med: shadows to 140 m, bloom on (scene defaults).
 ## high: shadows to 240 m, stronger glow.
 func _apply_render_quality() -> void:
-	var env := get_node_or_null("WorldEnvironment")?.environment
+	var env_node := get_node_or_null("WorldEnvironment")
+	if env_node == null:
+		return
+	var env := env_node.environment as Environment
 	if env == null:
 		return
 	var q := Game.render_quality
@@ -497,7 +529,7 @@ func _apply_render_quality() -> void:
 			env.fog_enabled = true
 			env.glow_intensity = 0.45
 			env.glow_bloom = 0.10
-	var sun := get_node_or_null("Sun")
+	var sun := get_node_or_null("Sun") as DirectionalLight3D
 	if sun != null:
 		match q:
 			"low":

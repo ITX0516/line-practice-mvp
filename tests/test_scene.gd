@@ -64,4 +64,15 @@ func _run() -> void:
 	print("SCENE hud: ", car.get_hud_text().replace("\n", " | "))
 	var ok: bool = travelled > 60.0 and speed > 35.0 and off_track_ticks < 60
 	print("SCENE_OK" if ok else "SCENE_FAIL")
+	var engine_audio: Node = main.get("_audio")
+	engine_audio.shutdown()
+	await process_frame
+	main.queue_free()
+	await process_frame
+	# --fixed-fps advances simulation faster than the audio mixer thread. Allow one
+	# real mixer buffer to retire the stopped Ogg playback before ending the process.
+	var audio_deadline: int = Time.get_ticks_msec() + 150
+	while Time.get_ticks_msec() < audio_deadline:
+		OS.delay_usec(1000)
+		await process_frame
 	quit(0 if ok else 1)

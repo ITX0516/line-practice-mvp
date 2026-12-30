@@ -20,22 +20,9 @@ extends Node3D
 
 ## AC physics step, s.
 const STEP_S := 0.003
-## Files of the bundled Spa pack (res://track_data/spa/... in the APK, spa_pack.zip in the
-## source tree). Used as a fallback when the PCK directory listing is unavailable.
-const SPA_PACK_FILES: Array[String] = [
-	"3.kn5", "ai/fast_lane.ai", "ai/pit_lane.ai", "models.ini", "spa_helpers.kn5",
-	"data/Udown10m_soft.csv", "data/Udownleft10x10m_soft.csv", "data/ai_hints.ini",
-	"data/audio_sources.ini", "data/camera_facing.ini", "data/cameras.ini", "data/cameras_1.ini",
-	"data/cameras_2.ini", "data/cameras_start.ini", "data/crew.ini", "data/down1m_soft.csv",
-	"data/down2_5m_soft.csv", "data/down5m_soft.csv", "data/down_up_down_10mx1m_mid.csv",
-	"data/downleftstay10x5m_soft.csv", "data/drs_zones.ini", "data/groove.ini",
-	"data/ideal_line.ai", "data/left10m_mid.csv", "data/left10m_soft.csv", "data/left5m_soft.csv",
-	"data/lighting.ini", "data/map.ini", "data/min_follow.csv", "data/min_follow_curva.csv",
-	"data/overlays.ini", "data/sections.ini", "data/startinglights.ini", "data/surfaces.ini",
-	"data/up1m_soft.csv", "data/up2_5m_soft.csv", "data/up5m_soft.csv", "data/vill_follow.csv",
-]
 const Gamepad := preload("res://scripts/gamepad.gd")
 const Controls := preload("res://scripts/controls.gd")
+const BundledCache := preload("res://scripts/bundled_cache.gd")
 
 @export var car_model: String = "ks_porsche_911_gt3_r_2016"
 ## Flat-ground spawn (used when no AC track is loaded; the real track gives its own grid slot).
@@ -199,119 +186,16 @@ func _resolve_track_folder_staged(on_stage: Callable) -> String:
 		return await _prepare_bundled_track("spa", on_stage)
 	return ""
 
-## The track pack bundled in the APK / PCK. Two forms:
-##  * `res://track_data/<name>/...` unpacked files (the APK build; copied sequentially, fast);
-##  * `res://track_data/<name>_pack.zip` (source checkout / desktop; extracted with ZIPReader).
-## Either way the files are copied to user://track_data/<name>/ once (the PCK is not a real
-## file system for rustyAC) and a `.ready` marker skips the copy on later launches.
+## Bundled content uses verified inventories and staging, including migration from
+## legacy caches whose .ready marker contained only "ok".
 func _prepare_bundled_track(track_name: String, on_stage: Callable = Callable()) -> String:
-	var dir := "user://track_data/%s" % track_name
-	var marker := dir.path_join(".ready")
-	if FileAccess.file_exists(marker):
-		return ProjectSettings.globalize_path(dir)
-	var t0 := Time.get_ticks_msec()
-	var res_dir := "res://track_data/%s" % track_name
-	if DirAccess.dir_exists_absolute(res_dir) or FileAccess.file_exists(res_dir.path_join("3.kn5")):
-		DirAccess.make_dir_recursive_absolute(dir)
-		var files: Array[String] = []
-		_collect_files(res_dir, "", files)
-		if files.is_empty() and FileAccess.file_exists(res_dir.path_join("3.kn5")):
-			# The PCK directory listing can be unavailable on Android: use the known list.
-			for rel in SPA_PACK_FILES:
-				if track_name == "spa":
-					files.append(rel)
-		if files.is_empty():
-			push_warning("track pack: no files found in " + res_dir)
-			return ""
-		var total_bytes := 0
-		for rel in files:
-			var probe := FileAccess.open(res_dir.path_join(rel), FileAccess.READ)
-			if probe != null:
-				total_bytes += probe.get_length()
-				probe.close()
-		var done_bytes := 0
-		var done := 0
-		var last_yield := Time.get_ticks_msec()
-		_stage(on_stage, "解压赛道 0%…", 0.0)
-		for rel in files:
-			var src_path := res_dir.path_join(rel)
-			var dst_path := dir.path_join(rel)
-			DirAccess.make_dir_recursive_absolute(dst_path.get_base_dir())
-			var src := FileAccess.open(src_path, FileAccess.READ)
-			if src == null:
-				push_warning("track pack: cannot read " + src_path)
-				return ""
-			var bytes := src.get_buffer(src.get_length())
-			src.close()
-			var out := FileAccess.open(dst_path, FileAccess.WRITE)
-			if out == null:
-				push_warning("track pack: cannot write " + dst_path)
-				return ""
-			out.store_buffer(bytes)
-			out.close()
-			done_bytes += bytes.size()
-			done += 1
-			if Time.get_ticks_msec() - last_yield > 80:
-				var frac := float(done_bytes) / maxf(float(total_bytes), 1.0)
-				_stage(on_stage, "解压赛道 %d%%…" % int(frac * 100.0), frac)
-				await get_tree().process_frame
-				last_yield = Time.get_ticks_msec()
-		_mark_ready(marker)
-		Log.info("track pack: copied %d files, %.1f MB in %d ms -> %s" % [
-			files.size(), float(total_bytes) / 1048576.0, Time.get_ticks_msec() - t0, ProjectSettings.globalize_path(dir),
-		])
-		return ProjectSettings.globalize_path(dir)
-	var pack := "res://track_data/%s_pack.zip" % track_name
-	if not FileAccess.file_exists(pack):
-		return ""
-	var zip := ZIPReader.new()
-	# ZIPReader reads through FileAccess, so a pack inside the PCK (res://) works.
-	if zip.open(pack) != OK:
-		push_warning("track pack: cannot open " + pack)
-		return ""
-	var entries := zip.get_files()
-	var total := 0
-	for entry in entries:
-		if not entry.ends_with("/"):
-			total += 1
-	var n := 0
-	_stage(on_stage, "解压赛道 0%…", 0.0)
-	for entry in entries:
-		if entry.ends_with("/"):
-			continue
-		var dst_path := dir.path_join(entry)
-		DirAccess.make_dir_recursive_absolute(dst_path.get_base_dir())
-		var data := zip.read_file(entry)
-		var out := FileAccess.open(dst_path, FileAccess.WRITE)
-		if out == null:
-			push_warning("track pack: cannot write " + dst_path)
-			return ""
-		out.store_buffer(data)
-		out.close()
-		n += 1
-		var frac := float(n) / maxf(float(total), 1.0)
-		_stage(on_stage, "解压赛道 %d%%…" % int(frac * 100.0), frac)
-		await get_tree().process_frame
-	zip.close()
-	_mark_ready(marker)
-	Log.info("track pack: extracted zip (%d files) in %d ms -> %s" % [n, Time.get_ticks_msec() - t0, ProjectSettings.globalize_path(dir)])
-	return ProjectSettings.globalize_path(dir)
-
-func _mark_ready(marker: String) -> void:
-	var m := FileAccess.open(marker, FileAccess.WRITE)
-	if m != null:
-		m.store_string("ok")
-		m.close()
-
-func _collect_files(root: String, rel: String, out: Array[String]) -> void:
-	var dir_path := root if rel == "" else root.path_join(rel)
-	var d := DirAccess.open(dir_path)
-	if d == null:
-		return
-	for f in d.get_files():
-		out.append(f if rel == "" else rel.path_join(f))
-	for sub in d.get_directories():
-		_collect_files(root, sub if rel == "" else rel.path_join(sub), out)
+	var destination: String = "user://track_data/" + track_name
+	var source: String = "res://track_data/" + track_name
+	var progress: Callable = func(fraction: float) -> void:
+		_stage(on_stage, "准备赛道 %d%%…" % int(fraction * 100.0), fraction)
+	if FileAccess.file_exists(source.path_join(BundledCache.INVENTORY)):
+		return await BundledCache.ensure_directory(source, destination, progress)
+	return await BundledCache.ensure_zip("res://track_data/%s_pack.zip" % track_name, destination, progress)
 
 func _load_car() -> bool:
 	var t0 := Time.get_ticks_msec()
@@ -478,32 +362,11 @@ func build_track_pack_visual(node: Node, pack_name: String = "spa_visual") -> in
 	var has_user := FileAccess.file_exists(dir.path_join("manifest.cfg"))
 	if not has_res and not has_user:
 		return 0
-	var marker := dir.path_join(".ready")
-	if has_res and not FileAccess.file_exists(marker):
-		var t0 := Time.get_ticks_msec()
-		var files: Array[String] = []
-		_collect_files(res_dir, "", files)
-		if files.is_empty():
-			Log.info("track visual pack: no files found in " + res_dir)
+	var base: String = ProjectSettings.globalize_path(dir)
+	if has_res:
+		base = await BundledCache.ensure_directory(res_dir, dir)
+		if base.is_empty():
 			return 0
-		DirAccess.make_dir_recursive_absolute(dir)
-		for rel in files:
-			var src := FileAccess.open(res_dir.path_join(rel), FileAccess.READ)
-			if src == null:
-				Log.info("track visual pack: cannot read " + rel)
-				return 0
-			var bytes := src.get_buffer(src.get_length())
-			src.close()
-			var dst := dir.path_join(rel)
-			DirAccess.make_dir_recursive_absolute(dst.get_base_dir())
-			var out := FileAccess.open(dst, FileAccess.WRITE)
-			if out == null:
-				return 0
-			out.store_buffer(bytes)
-			out.close()
-		_mark_ready(marker)
-		Log.info("track visual pack: copied %d files in %d ms" % [files.size(), Time.get_ticks_msec() - t0])
-	var base := ProjectSettings.globalize_path(dir)
 	var cfg := ConfigFile.new()
 	if cfg.load(base.path_join("manifest.cfg")) != OK:
 		Log.info("track visual pack: manifest unreadable in " + base)
@@ -511,13 +374,21 @@ func build_track_pack_visual(node: Node, pack_name: String = "spa_visual") -> in
 	var count := int(cfg.get_value("info", "count", 0))
 	var t1 := Time.get_ticks_msec()
 	var tris := 0
+	var first_child: int = node.get_child_count()
 	for i in count:
 		var sec := "mesh_%d" % i
 		var mfile := base.path_join(str(cfg.get_value(sec, "file", "")))
 		var tex_rel := str(cfg.get_value(sec, "tex", ""))
 		var tfile := base.path_join(tex_rel) if tex_rel != "" else ""
-		tris += int(_physics.add_pack_mesh(node, mfile, tfile,
-			cfg.get_value(sec, "color", Color.WHITE), float(cfg.get_value(sec, "alpha", 1.0)), bool(cfg.get_value(sec, "unshaded", false))))
+		var added: int = int(_physics.add_pack_mesh(node, mfile, tfile,
+			cfg.get_value(sec, "color", Color.WHITE), float(cfg.get_value(sec, "alpha", 1.0)), bool(cfg.get_value(sec, "unshaded", false)),
+			int(cfg.get_value(sec, "transparency", -1)), float(cfg.get_value(sec, "alpha_scissor_threshold", 0.4))))
+		if added <= 0:
+			for child_index: int in range(node.get_child_count() - 1, first_child - 1, -1):
+				node.get_child(child_index).free()
+			Log.info("track visual pack: invalid mesh " + mfile)
+			return 0
+		tris += added
 	Log.info("track visual pack: %d meshes, %d tris built in %d ms" % [count, tris, Time.get_ticks_msec() - t1])
 	return tris
 

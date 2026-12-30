@@ -1,4 +1,8 @@
 .godot/
+.local/
+native/rustyac_bridge/.cargo/config.toml
+addons/rustyac_physics/bin/librustyac_bridge.linux.x86_64.so
+addons/rustyac_physics/bin/~*
 *.apk
 *.idsig
 export_credentials.cfg

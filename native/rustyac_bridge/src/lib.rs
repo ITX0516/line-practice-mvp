@@ -966,6 +966,8 @@ impl RustyACCar {
         color: Color,
         alpha: f32,
         unshaded: bool,
+        transparency: i64,
+        alpha_scissor_threshold: f32,
     ) -> i64 {
         let Ok(bytes) = std::fs::read(mesh_path.to_string()) else { return -1 };
         if bytes.len() < 12 || &bytes[0..4] != b"LPM1" {
@@ -1000,7 +1002,9 @@ impl RustyACCar {
         }
         let mut oi: Vec<i32> = Vec::with_capacity(ni);
         for _ in 0..ni {
-            oi.push(rd_u32(at) as i32);
+            let index = rd_u32(at);
+            if index as usize >= nv { return -1; }
+            oi.push(index as i32);
             at += 4;
         }
         let mut arrays = VarArray::new();
@@ -1024,10 +1028,8 @@ impl RustyACCar {
             mat.set_metallic(0.0);
             mat.set_albedo(Color::from_rgba(color.r, color.g, color.b, alpha));
         }
-        if alpha < 0.999 {
-            mat.set_transparency(Transparency::ALPHA);
-        }
         let tex_s = tex_path.to_string();
+        let mut texture_has_alpha = false;
         if !tex_s.is_empty() {
             if let Ok(tb) = std::fs::read(&tex_s) {
                 let mut img = Image::new_gd();
@@ -1036,9 +1038,23 @@ impl RustyACCar {
                     if let Some(tex) = ImageTexture::create_from_image(&img) {
                         mat.set_texture(TextureParam::ALBEDO, &tex);
                     }
+                    texture_has_alpha = img.detect_alpha().ord() != 0;
                 }
             }
         }
+        // Explicit source material semantics win over texture contents. Older packs
+        // lacked the mode: preserve translucent colors, otherwise treat alpha cards
+        // as cutouts so foliage participates in depth and shadow passes.
+        let mode = match transparency {
+            0 => Transparency::DISABLED,
+            1 => Transparency::ALPHA,
+            2 => Transparency::ALPHA_SCISSOR,
+            _ if alpha < 0.999 => Transparency::ALPHA,
+            _ if texture_has_alpha => Transparency::ALPHA_SCISSOR,
+            _ => Transparency::DISABLED,
+        };
+        mat.set_transparency(mode);
+        mat.set_alpha_scissor_threshold(alpha_scissor_threshold.clamp(0.0, 1.0));
         let mut mi = MeshInstance3D::new_alloc();
         let stem = std::path::Path::new(&mesh_path.to_string())
             .file_stem()
@@ -1191,6 +1207,7 @@ impl RustyACCar {
         d.set("position", sim.curr_pos);
         d.set("velocity", ac_to_godot_pos(chassis.core.get_velocity(chassis.body)));
         d.set("steer", sim.steer as f64);
+        d.set("steer_angle_rad", (chassis.controls.steer * chassis.steer_lock).to_radians() as f64);
         d.set("steer_raw", sim.steer_raw as f64);
         d.set("assist", sim.assist && sim.analog_mode);
         d.set("gas", sim.gas as f64);

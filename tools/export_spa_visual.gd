@@ -5,6 +5,8 @@ extends SceneTree
 ##   godot --headless --path . -s tools/export_spa_visual.gd -- --track=<AC spa folder> --out=res://track_data/spa_visual [--ratio=0.38] [--tex=256]
 ## Output: manifest.cfg + mesh/mNNN.bin (LPM1) + tex/tNNN.tex (PNG bytes).
 
+const Inventory := preload("res://tools/bundle_inventory.gd")
+
 func _initialize() -> void:
 	quit(_run())
 
@@ -62,6 +64,7 @@ func _run() -> int:
 	bridge.build_track_kn5_visual(holder)
 	print("EXPORT imported %d nodes in %d ms" % [holder.get_child_count(), Time.get_ticks_msec() - t0])
 	var manifest := ConfigFile.new()
+	var bundle_files: Array[String] = ["manifest.cfg"]
 	var mesh_idx := 0
 	var tex_hash := {}
 	var tex_count := 0
@@ -120,6 +123,7 @@ func _run() -> int:
 			continue
 		# ---- mesh file ----
 		var mrel := "mesh/m%03d.bin" % mesh_idx
+		bundle_files.append(mrel)
 		var mpath := abs_out.path_join(mrel)
 		var f := FileAccess.open(mpath, FileAccess.WRITE)
 		if f == null:
@@ -153,11 +157,15 @@ func _run() -> int:
 		var mat: StandardMaterial3D = mi.material_override
 		var color := Color(1, 1, 1)
 		var alpha := 1.0
+		var transparency: int = BaseMaterial3D.TRANSPARENCY_DISABLED
+		var alpha_scissor_threshold: float = 0.4
 		var unshaded := false
 		var tex_file := ""
 		if mat != null:
 			color = mat.albedo_color
 			alpha = color.a
+			transparency = mat.transparency
+			alpha_scissor_threshold = mat.alpha_scissor_threshold
 			unshaded = mat.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED
 			var tex := mat.albedo_texture
 			if tex != null:
@@ -185,6 +193,7 @@ func _run() -> int:
 							tf.store_buffer(png)
 							tf.close()
 							tex_hash[key] = trel
+							bundle_files.append(trel)
 							tex_count += 1
 					tex_file = str(tex_hash.get(key, ""))
 		var sec := "mesh_%d" % mesh_idx
@@ -200,14 +209,21 @@ func _run() -> int:
 		manifest.set_value(sec, "color", out_color)
 		manifest.set_value(sec, "alpha", alpha)
 		manifest.set_value(sec, "unshaded", unshaded)
+		manifest.set_value(sec, "transparency", transparency)
+		manifest.set_value(sec, "alpha_scissor_threshold", alpha_scissor_threshold)
 		total_tris += indices.size() / 3
 		mesh_idx += 1
+		if mesh_idx % 10 == 0:
+			print("EXPORT progress: %d meshes, %d textures" % [mesh_idx, tex_count])
 	manifest.set_value("info", "count", mesh_idx)
 	manifest.set_value("info", "tris", total_tris)
 	manifest.set_value("info", "ratio", ratio)
 	manifest.set_value("info", "tex", max_tex)
 	manifest.set_value("info", "mode", mode)
+	manifest.set_value("info", "schema", 2)
 	var merr := manifest.save(abs_out.path_join("manifest.cfg"))
+	if merr != OK or not Inventory.write(out_dir, bundle_files):
+		return 1
 	print("EXPORT done in %d ms: meshes=%d tris=%d (raw %d, %.0f%%) textures=%d mesh_mb=%.1f manifest_err=%d" % [
 		Time.get_ticks_msec() - t1, mesh_idx, total_tris, raw_tris, 100.0 * float(total_tris) / maxf(float(raw_tris), 1.0), tex_count,
 		float(total_mesh_bytes) / 1048576.0, merr])

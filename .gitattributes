@@ -1,0 +1,3 @@
+native/*.sh text eol=lf
+track_data/**/manifest.cfg text eol=lf
+track_data/**/bundle.cfg text eol=lf
