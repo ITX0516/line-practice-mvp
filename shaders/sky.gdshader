@@ -1,11 +1,14 @@
 shader_type sky;
-// Simple daytime sky for the track: blue gradient, soft procedural clouds and a sun disc.
-// Cheap enough for mobile (a few noise octaves per sky pixel, no textures).
+// Daytime sky for the track: blue gradient, soft procedural clouds and a sun disc.
+// Rayleigh + Mie scattering adds a warm horizon glow and a brighter sun halo so the
+// track reads more atmospheric. Still cheap enough for mobile (a few noise octaves
+// per sky pixel, no textures).
 
 uniform vec3 sky_top : source_color = vec3(0.16, 0.38, 0.76);
-uniform vec3 sky_horizon : source_color = vec3(0.68, 0.80, 0.93);
+uniform vec3 sky_horizon : source_color = vec3(0.70, 0.82, 0.95);
 uniform vec3 ground_color : source_color = vec3(0.26, 0.29, 0.31);
 uniform vec3 cloud_color : source_color = vec3(1.0, 0.99, 0.97);
+uniform vec3 sun_glow_color : source_color = vec3(1.0, 0.82, 0.55);
 uniform float cloud_cover : hint_range(0.0, 1.0) = 0.42;
 uniform float cloud_scale = 0.55;
 uniform float cloud_speed = 0.003;
@@ -41,7 +44,11 @@ float fbm(vec2 p) {
 void sky() {
 	vec3 dir = normalize(EYEDIR);
 	float h = clamp(dir.y, 0.0, 1.0);
+	// Base blue gradient, slightly richer toward the zenith.
 	vec3 col = mix(sky_horizon, sky_top, pow(h, 0.55));
+	// Warm horizon glow (Rayleigh-style): the band near dir.y = 0 picks up a warm tint.
+	float horizon_band = pow(1.0 - h, 6.0);
+	col += vec3(0.09, 0.05, 0.02) * horizon_band;
 	if (dir.y > 0.015) {
 		vec2 uv = dir.xz / (dir.y + 0.16) * cloud_scale + vec2(TIME * cloud_speed, TIME * cloud_speed * 0.4);
 		float n = fbm(uv);
@@ -57,6 +64,8 @@ void sky() {
 	}
 	if (LIGHT0_ENABLED) {
 		float d = max(dot(dir, normalize(LIGHT0_DIRECTION)), 0.0);
+		// Soft warm Mie halo around the sun, plus the tight core disc.
+		col += sun_glow_color * pow(d, 6.0) * 0.18;
 		col += LIGHT0_COLOR * (pow(d, 900.0) * 2.0 + pow(d, 24.0) * 0.16);
 	}
 	COLOR = col;

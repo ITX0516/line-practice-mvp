@@ -16,7 +16,8 @@ func _box(size: Vector3, color: Color, pos: Vector3) -> void:
 	mi.mesh = box
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.roughness = 0.7
+	mat.metallic = 0.1
 	mi.material_override = mat
 	mi.position = pos
 	add_child(mi)

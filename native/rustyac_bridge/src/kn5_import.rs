@@ -18,18 +18,50 @@ use godot::builtin::{
 use godot::classes::base_material_3d::{TextureFilter, CullMode, TextureParam, Transparency};
 use godot::classes::image::Format as ImageFormat;
 use godot::classes::mesh::PrimitiveType;
-use godot::classes::{ArrayMesh, Image, ImageTexture, MeshInstance3D, Node, StandardMaterial3D};
+use godot::classes::{ArrayMesh, Image, ImageTexture, MeshInstance3D, Node, Node3D, StandardMaterial3D};
 use godot::obj::NewGd;
 use godot::prelude::*;
 use rustyac_content::kn5::{Kn5, Kn5Reader, Material, Matrix};
 
 /// Running totals of one or more imported kn5 files.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct ImportStats {
     pub tris: i64,
     pub meshes: usize,
     pub materials: usize,
     pub textures: usize,
+    /// Names of kn5 nodes that were imported as animatable (steering wheel, shifter, etc.),
+    /// in file order. The GDScript side uses these to find and animate the parts.
+    pub animatable_nodes: Vec<String>,
+}
+
+/// Classifies a kn5 node name into an animatable part, or `None` if it is a static part.
+///
+/// The kn5 node names are matched case-insensitively against known AC patterns. The steering
+/// wheel is the primary target (it rotates with the driver's input); the shifter moves
+/// between gears.
+///
+/// Corner-wheel nodes (`wheel_lf`, `wheel_rf`, `wheel_lr`, `wheel_rr`) are explicitly excluded
+/// from the steering-wheel match — they are already animated via the suspension system.
+pub fn classify_animatable(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    // Corner wheels: these are NOT the steering wheel.
+    if lower.contains("wheel_lf") || lower.contains("wheel_rf")
+        || lower.contains("wheel_lr") || lower.contains("wheel_rr") {
+        return None;
+    }
+    // Steering wheel: any node whose name contains "steer" (STEER_HR, STEER_LR, GEO_STEER, etc.).
+    if lower.contains("steer") {
+        return Some("steering");
+    }
+    // Shifter / gear lever: "shift", "shifter", or "gear_" prefix (but not "gearbox"/"gearing").
+    if lower.contains("shift") || lower.contains("shifter") {
+        return Some("shifter");
+    }
+    if (lower.starts_with("gear_") || lower == "gear") && !lower.contains("box") && !lower.contains("ing") {
+        return Some("shifter");
+    }
+    None
 }
 
 /// Transforms an AC-space point by a kn5 matrix (row-vector convention: `w = p * M`).
@@ -47,6 +79,38 @@ fn apply_dir(m: &Matrix, p: [f32; 3]) -> [f32; 3] {
         p[0] * m[0][1] + p[1] * m[1][1] + p[2] * m[2][1],
         p[0] * m[0][2] + p[1] * m[1][2] + p[2] * m[2][2],
     ]
+}
+
+/// Converts a kn5 row-vector 4x4 matrix into a Godot `Transform3D`.
+///
+/// kn5 matrices use the row-vector convention (`w = p * M`): row 3 holds the translation,
+/// rows 0..3 hold the basis vectors (X, Y, Z). Godot's `Basis` is stored as columns
+/// (col_a = X axis, col_b = Y axis, col_c = Z axis in parent space), so each kn5 row becomes
+/// a Godot column. The translation is row 3 of the kn5 matrix.
+fn matrix_to_transform3d(m: &Matrix) -> Transform3D {
+    let origin = Vector3::new(m[3][0], m[3][1], m[3][2]);
+    let x = Vector3::new(m[0][0], m[0][1], m[0][2]);
+    let y = Vector3::new(m[1][0], m[1][1], m[1][2]);
+    let z = Vector3::new(m[2][0], m[2][1], m[2][2]);
+    Transform3D::new(Basis::from_rows(x, y, z), origin)
+}
+
+/// Converts an AC-space `Transform3D` (X left, Z forward, Y up) to Godot space
+/// (X right, -Z forward, Y up) by negating the X and Z axes.
+///
+/// This is a proper rotation (180° around Y), so the winding order and UVs stay as authored
+/// (no mirror, no U flip) — the same convention the static-vertex path uses.
+fn ac_axes_to_godot_transform(t: Transform3D) -> Transform3D {
+    // Godot's Basis stores columns: col_a = X axis, col_b = Y axis, col_c = Z axis.
+    // Negating X and Z axes = negate col_a and col_c.
+    let old_x = t.basis.col_a();
+    let old_z = t.basis.col_c();
+    let mut basis = t.basis;
+    basis.set_col_a(Vector3::new(-old_x.x, old_x.y, old_x.z));
+    basis.set_col_c(Vector3::new(-old_z.x, old_z.y, old_z.z));
+    // The origin also needs X and Z negated.
+    let origin = t.origin;
+    Transform3D::new(basis, Vector3::new(-origin.x, origin.y, -origin.z))
 }
 
 /// DDS / PNG / JPEG bytes -> Godot texture. DXT formats are passed to the GPU compressed.
@@ -207,7 +271,12 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
     // hide the real track, so it is left out.
     let skip_material: Vec<bool> = kn5.materials.iter().map(|m| m.shader == "ksGrass" || m.name == "top-ext").collect();
 
-    // Geometry: group every mesh node by material id, baking the node world matrix.
+    // Geometry: split nodes into static (world matrix baked into vertices) and animatable
+    // (kept as separate Node3D + MeshInstance3D children with local transform, so GDScript can
+    // rotate them at runtime — steering wheel, shifter, driver).
+    //
+    // `static_groups`: one Group per material, static nodes only.
+    // `animatable`: one entry per animatable node (its mesh, local transform, and the part kind).
     struct Group {
         verts: PackedVector3Array,
         normals: PackedVector3Array,
@@ -215,7 +284,19 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         indices: PackedInt32Array,
         tris: i64,
     }
-    let mut groups: HashMap<u32, Group> = HashMap::new();
+    let mut static_groups: HashMap<u32, Group> = HashMap::new();
+    struct AnimatablePart {
+        node_index: usize,
+        name: String,
+        kind: &'static str,
+        local_transform: Transform3D,
+        verts: PackedVector3Array,
+        normals: PackedVector3Array,
+        uvs: PackedVector2Array,
+        indices: PackedInt32Array,
+    }
+    let mut animatable: Vec<AnimatablePart> = Vec::new();
+
     for (node_index, node) in kn5.nodes.iter().enumerate() {
         let Some(mesh_info) = &node.mesh else { continue };
         if !node.active || !mesh_info.is_visible || !mesh_info.is_renderable {
@@ -227,10 +308,76 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         if skip_material.get(mesh_info.material_id as usize).copied().unwrap_or(false) {
             continue;
         }
-        let world = kn5.world_matrix(node_index);
+
+        let kind = classify_animatable(&node.name.game_text());
         let Ok(vertices) = reader.vertices(mesh_info) else { continue };
         let Ok(indices) = reader.indices(mesh_info) else { continue };
-        let group = groups.entry(mesh_info.material_id).or_insert_with(|| Group {
+
+        // Build the local transform from the node's own matrix (row-vector convention).
+        let local_transform = ac_axes_to_godot_transform(matrix_to_transform3d(&node.matrix));
+
+        let vcount = vertices.len();
+
+        // Build the part's vertex/index arrays using the node's local matrix.
+        // Keep the RAW vertex position/normal (node-local space). Each path below applies
+        // its own matrix and does the AC->Godot axis flip exactly once (no double flip).
+        let mut verts_raw = PackedVector3Array::new();
+        let mut normals_raw = PackedVector3Array::new();
+        let mut uvs = PackedVector2Array::new();
+        for v in &vertices {
+            verts_raw.push(Vector3::new(v.position[0], v.position[1], v.position[2]));
+            normals_raw.push(Vector3::new(v.normal[0], v.normal[1], v.normal[2]));
+            uvs.push(Vector2::new(v.uv[0], v.uv[1]));
+        }
+
+        if let Some(kind) = kind {
+            // Animatable: transform by the node's local matrix, flip AC->Godot axes once.
+            // The GDScript side rotates the resulting Node3D at runtime.
+            let mut verts = PackedVector3Array::new();
+            let mut normals = PackedVector3Array::new();
+            for i in 0..verts_raw.len() {
+                let rv = verts_raw.get(i).unwrap();
+                let nv = normals_raw.get(i).unwrap();
+                let p = apply_point(&node.matrix, [rv.x, rv.y, rv.z]);
+                let mut n = apply_dir(&node.matrix, [nv.x, nv.y, nv.z]);
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                if len > 1e-9 {
+                    n = [n[0] / len, n[1] / len, n[2] / len];
+                } else {
+                    n = [0.0, 1.0, 0.0];
+                }
+                verts.push(Vector3::new(-p[0], p[1], -p[2]));
+                normals.push(Vector3::new(-n[0], n[1], -n[2]));
+            }
+            let mut part_indices = PackedInt32Array::new();
+            let mut t = 0usize;
+            while t + 2 < indices.len() {
+                let (a, b, c) = (indices[t] as usize, indices[t + 1] as usize, indices[t + 2] as usize);
+                t += 3;
+                if a >= vcount || b >= vcount || c >= vcount {
+                    continue;
+                }
+                part_indices.push(a as i32);
+                part_indices.push(b as i32);
+                part_indices.push(c as i32);
+            }
+            animatable.push(AnimatablePart {
+                node_index,
+                name: node.name.game_text().to_string(),
+                kind,
+                local_transform,
+                verts,
+                normals,
+                uvs,
+                indices: part_indices,
+            });
+            stats.animatable_nodes.push(format!("{} ({})", node.name.game_text(), kind));
+            continue;
+        }
+
+        // Static node: bake world matrix into vertices and group by material.
+        let world = kn5.world_matrix(node_index);
+        let group = static_groups.entry(mesh_info.material_id).or_insert_with(|| Group {
             verts: PackedVector3Array::new(),
             normals: PackedVector3Array::new(),
             uvs: PackedVector2Array::new(),
@@ -238,21 +385,22 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
             tris: 0,
         });
         let base = group.verts.len() as i32;
-        let vcount = vertices.len();
-        for v in &vertices {
-            let p = apply_point(&world, v.position);
-            let mut n = apply_dir(&world, v.normal);
+        for i in 0..verts_raw.len() {
+            let rv = verts_raw.get(i).unwrap();
+            let nv = normals_raw.get(i).unwrap();
+            let p = apply_point(&world, [rv.x, rv.y, rv.z]);
+            let mut n = apply_dir(&world, [nv.x, nv.y, nv.z]);
             let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            if len > 1e-9 {
-                n = [n[0] / len, n[1] / len, n[2] / len];
+            let n = if len > 1e-9 {
+                [n[0] / len, n[1] / len, n[2] / len]
             } else {
-                n = [0.0, 1.0, 0.0];
-            }
-            // AC (+X left, +Z forward) -> Godot (+X right, -Z forward): flip X and Z.
-            // A proper rotation: winding and UVs stay as authored (no mirror, no U flip).
+                [0.0, 1.0, 0.0]
+            };
             group.verts.push(Vector3::new(-p[0], p[1], -p[2]));
             group.normals.push(Vector3::new(-n[0], n[1], -n[2]));
-            group.uvs.push(Vector2::new(v.uv[0], v.uv[1]));
+        }
+        for i in 0..uvs.len() {
+            group.uvs.push(uvs.get(i).unwrap());
         }
         let mut t = 0usize;
         while t + 2 < indices.len() {
@@ -269,8 +417,8 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         stats.meshes += 1;
     }
 
-    // One ArrayMesh + MeshInstance3D per material that has geometry.
-    let mut group_list: Vec<(u32, Group)> = groups.into_iter().filter(|(_, g)| !g.indices.is_empty()).collect();
+    // Static geometry: one ArrayMesh + MeshInstance3D per material that has geometry.
+    let mut group_list: Vec<(u32, Group)> = static_groups.into_iter().filter(|(_, g)| !g.indices.is_empty()).collect();
     group_list.sort_by_key(|(id, _)| *id);
     for (material_id, group) in group_list {
         let Some(mat) = materials.get_mut(material_id as usize).and_then(|m| m.take()) else { continue };
@@ -290,6 +438,86 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
         parent.add_child(&mi);
         stats.tris += group.tris;
         stats.materials += 1;
+    }
+
+    // Animatable parts: one Node3D (local transform preserved) per kn5 node, with one
+    // MeshInstance3D per material used by that node. The Node3D is what GDScript rotates.
+    //
+    // We group the animatable parts by (node_index, material_id) so a node that uses multiple
+    // materials still gets one Node3D parent with several MeshInstance3D children.
+    use std::collections::BTreeMap;
+    let mut by_node: BTreeMap<usize, Vec<(u32, &AnimatablePart)>> = BTreeMap::new();
+    for part in &animatable {
+        // A single kn5 mesh node uses exactly one material; the `Groups` approach grouped by
+        // material, but for animatable parts we keep one Node3D per kn5 node. The material_id
+        // is stored on the AnimatablePart via the original mesh info (we re-derive it from the
+        // kn5 node's mesh).
+        //
+        // For simplicity here: each animatable kn5 node has exactly one material (its mesh's
+        // material_id). We collect them all under the same node_index.
+        //
+        // (If a kn5 node ever had multiple materials, the vertex/index arrays would have been
+        // split during the geometry pass. In practice AC car kn5s have one material per node.)
+        let mat_id = kn5.nodes[part.node_index].mesh.as_ref().map(|m| m.material_id).unwrap_or(0);
+        by_node.entry(part.node_index).or_default().push((mat_id, part));
+    }
+    for (node_index, parts) in by_node {
+        let Some(kn5_node) = kn5.nodes.get(node_index) else { continue };
+        let local_transform = ac_axes_to_godot_transform(matrix_to_transform3d(&kn5_node.matrix));
+        let node_name = kn5_node.name.game_text();
+        // One Node3D for this kn5 node; children are MeshInstance3Ds (one per material).
+        let mut node3d = Node3D::new_gd();
+        node3d.set_name(&StringName::from(format!("{base_name}_{node_name}").as_str()));
+        node3d.set_transform(local_transform);
+        parent.add_child(&node3d);
+
+        // Group parts by material (usually just one).
+        let mut by_mat: BTreeMap<u32, Vec<&AnimatablePart>> = BTreeMap::new();
+        for (mat_id, part) in parts {
+            by_mat.entry(mat_id).or_default().push(part);
+        }
+        for (mat_id, mat_parts) in by_mat {
+            // Merge all parts with the same material into one ArrayMesh.
+            let mut verts = PackedVector3Array::new();
+            let mut normals = PackedVector3Array::new();
+            let mut uvs = PackedVector2Array::new();
+            let mut indices = PackedInt32Array::new();
+            let mut tris = 0i64;
+            for part in &mat_parts {
+                let base = verts.len() as i32;
+                for i in 0..part.verts.len() { verts.push(part.verts.get(i).unwrap()); }
+                for i in 0..part.normals.len() { normals.push(part.normals.get(i).unwrap()); }
+                for i in 0..part.uvs.len() { uvs.push(part.uvs.get(i).unwrap()); }
+                let mut t = 0usize;
+                while t + 2 < part.indices.len() {
+                    let a = part.indices[t] as i32;
+                    let b = part.indices[t + 1] as i32;
+                    let c = part.indices[t + 2] as i32;
+                    t += 3;
+                    indices.push(base + a);
+                    indices.push(base + b);
+                    indices.push(base + c);
+                    tris += 1;
+                }
+            }
+            let Some(mat) = materials.get_mut(mat_id as usize).and_then(|m| m.take()) else { continue };
+            let mut arrays = VarArray::new();
+            arrays.resize(13, &Variant::nil());
+            arrays.set(0, &Variant::from(verts));
+            arrays.set(1, &Variant::from(normals));
+            arrays.set(4, &Variant::from(uvs));
+            arrays.set(12, &Variant::from(indices));
+            let mut mesh = ArrayMesh::new_gd();
+            mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays);
+            let mut mi = MeshInstance3D::new_alloc();
+            let mat_name = kn5.materials.get(mat_id as usize).map(|m| m.name.to_string()).unwrap_or_default();
+            mi.set_name(&StringName::from(format!("{base_name}_{node_name}_{mat_name}").as_str()));
+            mi.set_mesh(&mesh);
+            mi.set_material_override(&mat);
+            node3d.add_child(&mi);
+            stats.tris += tris;
+            stats.materials += 1;
+        }
     }
     Ok(())
 }
