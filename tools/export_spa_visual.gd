@@ -3,7 +3,7 @@ extends SceneTree
 ## from the user's own Assetto Corsa track install, for phone and desktop.
 ## Usage (desktop, AC installed):
 ##   godot --headless --path . -s tools/export_spa_visual.gd -- --track=<AC spa folder> --out=res://track_data/spa_visual [--ratio=0.38] [--tex=256]
-## Output: manifest.cfg + mesh/mNNN.bin (LPM1) + tex/tNNN.tex (PNG bytes).
+## Output: manifest.cfg + mesh/mNNN.bin (LPM1) + tex/tNNN.bin (PNG bytes).
 
 const Inventory := preload("res://tools/bundle_inventory.gd")
 
@@ -187,7 +187,7 @@ func _run() -> int:
 					var png := img.save_png_to_buffer()
 					var key := "%d_%d" % [png.size(), hash(png)]
 					if not tex_hash.has(key):
-						var trel := "tex/t%03d.tex" % tex_count
+						var trel := "tex/t%03d.bin" % tex_count
 						var tf := FileAccess.open(abs_out.path_join(trel), FileAccess.WRITE)
 						if tf != null:
 							tf.store_buffer(png)

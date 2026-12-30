@@ -170,6 +170,8 @@ static func _remove_owned_tree(path: String) -> bool:
 	var directory: DirAccess = DirAccess.open(path)
 	if directory == null:
 		return false
+	# Hidden files (.ready and other dotfiles) are skipped by get_files() on Linux.
+	directory.include_hidden = true
 	for file: String in directory.get_files():
 		if DirAccess.remove_absolute(path.path_join(file)) != OK:
 			return false
