@@ -140,6 +140,9 @@ jobs:
           mkdir -p build
           "$GODOT" --headless --path . --export-debug "Android" build/line-practice-mvp.apk
           ls -la build
+          # Validate the exported bytes: host tests cannot catch import/export transforms.
+          python3 tools/verify_apk.py build/line-practice-mvp.apk
+          python3 tools/verify_apk_runtime.py build/line-practice-mvp.apk --godot "$GODOT"
           # The export can "succeed" with an empty assets folder: fail loudly if the game,
           # the bundled data or the Rust extension is missing from the APK.
           python3 - <<'EOF'
@@ -184,6 +187,16 @@ jobs:
           test "$SHA" = "356dfbf078bcb6cab95a57349571eb1ac8762969cff61f89999a13f15e3e990a" || { echo "unexpected APK signer"; exit 1; }
           sha256sum build/line-practice-mvp.apk > build/SHA256SUMS
           git rev-parse HEAD > build/source-commit.txt
+
+      - name: Upload exported-runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-runtime-verification
+          path: |
+            .local/apk-runtime/*.log
+            .local/apk-runtime/results.json
+          if-no-files-found: ignore
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

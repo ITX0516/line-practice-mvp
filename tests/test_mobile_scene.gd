@@ -6,30 +6,61 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
+	if "--seed-damaged-cache" in OS.get_cmdline_user_args():
+		if not OS.get_user_data_dir().contains("LinePracticeApkVerify-"):
+			push_error("Damaged-cache scenario requires an isolated APK verification profile")
+			quit(1)
+			return
+		for path: String in ["user://car_data/ks_porsche_911_gt3_r_2016/data.acd", "user://car_data/ks_porsche_911_gt3_r_2016/porsche_911_gt3_r.kn5", "user://bundled_car_data/ks_porsche_911_gt3_r_2016/porsche_911_gt3_r.kn5", "user://track_data/spa/3.kn5"]:
+			DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+			var damaged: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+			if damaged == null:
+				push_error("Could not seed damaged-cache scenario")
+				quit(1)
+				return
+			damaged.store_8(0)
+			damaged.close()
+		print("MOBILE_SCENE_UPGRADE damaged legacy and bundled caches seeded")
+	# Exercise the real menu/start path without replacing its product choices.
+	if change_scene_to_file("res://scenes/menu.tscn") != OK:
+		push_error("Mobile menu did not load")
+		quit(1)
+		return
+	await process_frame
+	await process_frame
 	var game: Node = root.get_node("Game")
-	game.car_model = "ks_porsche_911_gt3_r_2016"
-	game.track_mode = "spa"
+	var menu: Node = current_scene
+	var choices_ok: bool = game.car_model == "ks_porsche_911_gt3_r_2016" and game.track_mode == "spa" and menu._spa_available()
 	var capture_path: String = ""
 	for argument: String in OS.get_cmdline_user_args():
 		if argument.begins_with("--capture="):
 			capture_path = argument.substr(10)
 		elif argument.begins_with("--quality="):
 			game.track_quality = argument.substr(10)
-	var scene: PackedScene = load("res://scenes/main.tscn")
-	var main: Node3D = scene.instantiate()
-	root.add_child(main)
-	var car: Node3D = main.get_node("Car")
+	menu._on_start()
+	var main: Node3D
+	var car: Node3D
 	var loaded: bool = false
 	for frame: int in 6000:
 		await process_frame
+		if current_scene == null or not current_scene.has_node("Car"):
+			continue
+		main = current_scene
+		car = main.get_node("Car")
+		if not str(main.get("_load_failure")).is_empty():
+			break
 		if car.is_loaded() and main.get("_loading_layer") == null:
 			loaded = true
 			break
 	if not loaded:
-		push_error("Mobile scenario did not complete loading")
+		push_error("Mobile scenario did not complete loading: " + (str(main.get("_load_failure")) if main else "no driving scene"))
 		quit(1)
 		return
-	var ok: bool = car.has_track() and car.has_model_visual() and main.get("_car_model_visual")
+	var expected_car: String = ProjectSettings.globalize_path("user://bundled_car_data/ks_porsche_911_gt3_r_2016/data")
+	var expected_track: String = ProjectSettings.globalize_path("user://track_data/spa")
+	var ok: bool = choices_ok and car.has_track() and car.has_model_visual() and main.get("_car_model_visual")
+	ok = str(car.get("_data_path")) == expected_car and str(car.get("_track_source")) == expected_track and ok
+	ok = str(main.get("_track_visual_source")).begins_with("pack:") and ok
 	var track_meshes: Array[MeshInstance3D] = []
 	_collect(main.get_node("Track"), track_meshes)
 	var cutouts: int = 0
@@ -66,7 +97,7 @@ func _run() -> void:
 	print("MOBILE_SCENE_OK" if ok else "MOBILE_SCENE_FAIL")
 	audio.shutdown()
 	await process_frame
-	main.queue_free()
+	unload_current_scene()
 	await process_frame
 	# Audio retirement uses real mixer time, even under accelerated --fixed-fps.
 	var audio_deadline: int = Time.get_ticks_msec() + 150

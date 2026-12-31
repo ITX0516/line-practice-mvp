@@ -81,7 +81,14 @@ Steam Godot 打开 `project.godot`，按 F5。产品使用内置资源，不要�
 
 ## Android 构建与验收
 
-`.github/workflows/android.yml` 构建 Android 扩展、Linux 验证扩展，执行共享验证，再导出与检查 APK。签名和包内容检查保留为单独步骤。远程工作流是否通过需要查看对应运行，不能由本地测试推断。
+.github/workflows/android.yml 构建 Android 扩展、Linux 验证扩展，执行共享验证，再导出 APK。共享验证在编辑器导入前保护 AC 原始 CSV，避免被转换成翻译表。导出后还必须校验 APK 内所有清单文件的长度与摘要，并直接运行 APK 中导出的脚本和资源，覆盖首次启动及损坏缓存恢复；签名检查单独保留。
+
+```powershell
+py -3 tools/verify_apk.py ../exports/line-practice-mvp-v0.8.4.apk
+py -3 tools/verify_apk_runtime.py ../exports/line-practice-mvp-v0.8.4.apk --godot "$env:GODOT_BIN" --graphics
+```
+
+第二条命令使用桌面扩展验证导出内容，会保存实际游戏视口；它不替代 Android 原生库和 GPU 的真机验证。远程工作流是否通过需要查看对应运行，不能由本地测试推断。
 
 Android 真机的显示、触屏、实体手柄、有声播放、性能及完整一圈仍需实测。车手/换挡动画、相机位置与 FOV 调节、AGA mod 支持的状态见 `docs/STATUS.md`。
 

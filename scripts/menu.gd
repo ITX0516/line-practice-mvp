@@ -159,24 +159,24 @@ func _build_ui() -> void:
 	if not _quality_available(Game.track_quality):
 		_quality_opt.selected = 0
 		Game.track_quality = "lite"
-		_quality_opt.item_selected.connect(_on_quality_selected)
-		row3b.add_child(_quality_opt)
-		v.add_child(row3b)
-		# Render quality preset: low / med / high.
-		var row3c := HBoxContainer.new()
-		row3c.add_child(_fixed(_label("渲染画质", 20), 120))
-		_render_opt = OptionButton.new()
-		_render_opt.custom_minimum_size = Vector2(420, 44)
-		_render_opt.add_theme_font_size_override("font_size", 20)
-		_render_opt.add_item("低（关影子，无泛光）")
-		_render_opt.add_item("中（影子 140 m，开泛光）")
-		_render_opt.add_item("高（影子 240 m，增强泛光）")
-		var rnames := ["low", "med", "high"]
-		_render_opt.selected = maxi(rnames.find(Game.render_quality), 0)
-		_render_opt.item_selected.connect(_on_render_selected)
-		row3c.add_child(_render_opt)
-		v.add_child(row3c)
-		v.add_child(_label("精简版 69 万三角形 / 性能版 151 万三角形（贴图 256/512）/ 完整版同性能版但用原版贴图（约 250 MB，放 user://track_data/spa_visual_full）", 13, Color(0.65, 0.68, 0.72)))
+	_quality_opt.item_selected.connect(_on_quality_selected)
+	row3b.add_child(_quality_opt)
+	v.add_child(row3b)
+	# Render quality preset: low / med / high.
+	var row3c := HBoxContainer.new()
+	row3c.add_child(_fixed(_label("渲染画质", 20), 120))
+	_render_opt = OptionButton.new()
+	_render_opt.custom_minimum_size = Vector2(420, 44)
+	_render_opt.add_theme_font_size_override("font_size", 20)
+	_render_opt.add_item("低（关影子，无泛光）")
+	_render_opt.add_item("中（影子 140 m，开泛光）")
+	_render_opt.add_item("高（影子 240 m，增强泛光）")
+	var rnames := ["low", "med", "high"]
+	_render_opt.selected = maxi(rnames.find(Game.render_quality), 0)
+	_render_opt.item_selected.connect(_on_render_selected)
+	row3c.add_child(_render_opt)
+	v.add_child(row3c)
+	v.add_child(_label("精简版 69 万三角形 / 性能版 151 万三角形（贴图 256/512）/ 完整版同性能版但用原版贴图（约 250 MB，放 user://track_data/spa_visual_full）", 13, Color(0.65, 0.68, 0.72)))
 	v.add_child(_spacer(10))
 	_start_btn = Button.new()
 	_start_btn.text = "开始练习"

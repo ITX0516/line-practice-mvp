@@ -54,6 +54,8 @@ var _loading_layer: CanvasLayer
 var _loading_note: Label
 var _loading_bar: ProgressBar
 var _loading_text := ""
+var _load_failure: String = ""
+var _track_visual_source: String = ""
 var _ios_ui
 var _touch_ui := false
 
@@ -76,6 +78,12 @@ func _ready() -> void:
 	if car and car.has_method("load_physics"):
 		await car.load_physics(_set_loading)
 	Log.info("stage load_physics: %d ms" % (Time.get_ticks_msec() - t0))
+	if not car.is_loaded():
+		_show_load_failure("911 车辆物理加载失败。请打开日志查看原因。\n" + str(car.get("_load_error")))
+		return
+	if car.expects_track() and not car.has_track():
+		_show_load_failure("Spa 赛道加载失败。请检查应用存储空间并打开日志查看原因。")
+		return
 	if car and car.has_method("get_camera_info"):
 		_cam_info = car.get_camera_info()
 		Log.info("cameras (AC native): %s" % str(_cam_info))
@@ -84,11 +92,17 @@ func _ready() -> void:
 	var t1 := Time.get_ticks_msec()
 	await _setup_track()
 	Log.info("stage track visual: %d ms" % (Time.get_ticks_msec() - t1))
+	if car.expects_track() and _track_visual_source.is_empty():
+		_show_load_failure("Spa 赛道模型加载失败。请打开日志查看原因。")
+		return
 	_set_loading("生成车辆画面…")
 	await get_tree().process_frame
 	var t2 := Time.get_ticks_msec()
 	_setup_car_visual()
 	Log.info("stage car visual: %d ms" % (Time.get_ticks_msec() - t2))
+	if str(car.get("_model")) == "ks_porsche_911_gt3_r_2016" and not _car_model_visual:
+		_show_load_failure("911 赛车模型加载失败。请打开日志查看原因。")
+		return
 	# Procedural engine sound (AC's FMOD banks are not shipped).
 	_audio = EngineAudio.new()
 	_audio.cylinders = 6
@@ -164,6 +178,20 @@ func _hide_loading() -> void:
 		_loading_layer = null
 		_loading_note = null
 		_loading_bar = null
+
+## Keep the loading cover up on failure instead of exposing the fixture car/oval.
+func _show_load_failure(message: String) -> void:
+	_load_failure = message
+	Log.info("PRODUCT_LOAD_FAILED: " + message)
+	car.set_physics_process(false)
+	_loading_note.text = "加载失败\n" + message
+	_loading_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_loading_bar.visible = false
+	var back: Button = Button.new()
+	back.text = "返回菜单 / 查看日志"
+	back.custom_minimum_size = Vector2(0, 54)
+	back.pressed.connect(_back_to_menu)
+	_loading_note.get_parent().add_child(back)
 
 ## "键位设置" button (top right) and the rebinding panel it toggles.
 func _setup_controls_ui() -> void:
@@ -307,6 +335,8 @@ func _setup_track() -> void:
 	var kn5_visual: bool = ("--kn5-visual" in args) and not OS.has_feature("mobile")
 	if kn5_visual:
 		tris = int(car.build_track_kn5_visual(track_node))
+		if tris > 0:
+			_track_visual_source = "kn5"
 	if tris <= 0 and car.has_method("build_track_pack_visual"):
 		var pack_map := {"lite": "spa_visual", "perf": "spa_visual_perf", "full": "spa_visual_full"}
 		var pack_name: String = pack_map.get(Game.track_quality, "spa_visual")
@@ -315,10 +345,8 @@ func _setup_track() -> void:
 			Log.info("track visual: %s pack not found, falling back to lite" % pack_name)
 			tris = int(await car.build_track_pack_visual(track_node, "spa_visual"))
 		if tris > 0:
+			_track_visual_source = "pack:" + pack_name
 			print("track visual: pack %s %d tris in %d ms" % [pack_name, tris, Time.get_ticks_msec() - t0])
-	if tris <= 0:
-		tris = int(car.build_track_visual(track_node))
-		print("track visual: physics meshes %d tris in %d ms" % [tris, Time.get_ticks_msec() - t0])
 
 ## Car visuals: the car's real kn5 model (bundled for the Porsche, or the AC install on
 ## desktop); the box stand-in only when no kn5 can be read.

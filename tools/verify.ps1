@@ -36,6 +36,7 @@ $metadata = [ordered]@{
 $metadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $artifacts 'environment.json') -Encoding utf8NoBOM
 $results = @()
 $checks = @(
+    @{ name = 'prepare_raw_assets'; arguments = @('--script', 'res://tools/prepare_content.gd', '--', '--prepare-imports-only'); needs_marker = $true },
     @{ name = 'import'; arguments = @('--editor', '--import'); needs_marker = $false },
     @{ name = 'prepare_content'; arguments = @('--script', 'res://tools/prepare_content.gd'); needs_marker = $true }
 )
@@ -45,7 +46,7 @@ foreach ($test in $Tests) {
     }
     $arguments = @('--script', "res://tests/$test.gd", '--quit-after', '3600')
     if ($test -eq 'test_scene') { $arguments += @('--', '--no-track', '--car=ks_toyota_gt86') }
-    if ($test -eq 'test_mobile_scene') { $arguments += @('--', '--touch-ui') }
+    if ($test -eq 'test_mobile_scene') { $arguments += @('--', '--touch-ui', '--quality=lite') }
     $checks += @{ name = $test; arguments = $arguments; needs_marker = $true }
 }
 foreach ($check in $checks) {

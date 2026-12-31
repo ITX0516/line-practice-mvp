@@ -1,6 +1,6 @@
 # Current status
 
-Updated: 2026-12-30. Product scope: Android, original Porsche 911 GT3 R 2016 + Spa. Desktop is a validation host. The repository uses rustyAC Vanilla physics; the Godot renderer and animation integration have their own verification requirements.
+Updated: 2026-12-31. Product scope: Android, original Porsche 911 GT3 R 2016 + Spa. Desktop is a validation host. The repository uses rustyAC Vanilla physics; the Godot renderer and animation integration have their own verification requirements.
 
 The earlier workspace review is `../PROJECT_REVIEW_2026-12-30.md` relative to the repository root. It is a historical snapshot before this repair, not a live task list. Earlier chat completion labels have not been carried forward.
 
@@ -16,7 +16,15 @@ The earlier workspace review is `../PROJECT_REVIEW_2026-12-30.md` relative to th
 | Local build | Explicit target, matching DLL deployment and digest check | `native/build_windows.ps1` |
 | CI | Linux host extension and verification before Android export; no ignored import errors | workflow updated; remote execution must be recorded separately |
 
-Resumed on 2026-12-30 to package Android 0.8.3 (version code 15). The current Windows DLL was rebuilt and deployed with matching digest. Scene teardown now stops looping audio before removing the scene; accelerated tests allow the real audio mixer to retire playback. Targeted scene and bundled mobile-scenario checks pass. Full verification and the new remote APK build are being run; do not confuse their results with older artifacts.
+## Android 0.8.3 rejection and 0.8.4 repair
+
+The user reports that the delivered 0.8.3 APK shows a fixture car/track rather than the original 911 + Spa. Treat that release as rejected; a successful Actions run did not establish playable Android behavior.
+
+The delivered APK has SHA-256 `1770e8f7f4662581f091dd070545507b27128a5fb579f3460fafa7faf6d200cb` and source `9f9d0fa`. Inspection of its exported inventories reproducibly reports 65 errors: the car inventory is absent, AC CSV data was imported as translation tables, and the Spa inventory includes editor sidecars whose bytes change during export. Installing Spa from the extracted APK assets returns an empty path. Desktop checks previously hid this problem by falling back to a local AC installation. The precise cause of the reported 911 fallback on the user's phone has not been independently observed.
+
+The 0.8.4 candidate (version code 16) preserves raw AC CSV files before editor import, excludes generated sidecars from inventories, and verifies built-in car data/model files into a separate cache. Legacy one-time car copies cannot override the bundled 911. Requested content failures stay behind an explicit error screen with a route back to menu/logs. The fixture oval/car are no longer presented as a successfully loaded 911 + Spa. A menu indentation error that left quality controls unattached and leaked their resources is fixed.
+
+`tools/verify.ps1` now checks the real menu/start path and requires bundled paths for the 911 and Spa, plus the actual track visual pack. Local Windows result: all 11 checks pass. Native code is unchanged in this repair. `tools/verify_apk.py` checks every inventoried byte after export; `tools/verify_apk_runtime.py` runs the exported compiled scripts and assets with a host extension in a fresh profile, then damages legacy/bundled caches and verifies recovery. These checks are added before artifact upload. The new remote build and exported-runtime checks are pending; Android device validation remains outstanding.
 
 ## Existing behavior and pending features
 

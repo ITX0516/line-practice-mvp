@@ -46,6 +46,7 @@ var _load_error: String = ""
 var _data_path: String = ""
 var _model: String = ""
 var _track_loaded: bool = false
+var _track_source: String = ""
 var _track_name: String = ""
 var _track_length: float = 0.0
 var _spawn_pos: Vector3 = Vector3.ZERO
@@ -84,7 +85,8 @@ func _ready() -> void:
 	_spawn_pos = spawn_position
 	_spawn_yaw = spawn_yaw
 	_physics = get_node_or_null("Physics")
-	if _physics == null:
+	if _physics == null or not _physics.has_method("load_car"):
+		_physics = null
 		_load_error = "缺少 Physics 节点（RustyACCar 扩展未加载）"
 		Log.info("physics node missing (RustyACCar extension not loaded)")
 		push_error(_load_error)
@@ -103,14 +105,14 @@ func load_physics(on_stage: Callable = Callable()) -> void:
 		return
 	var t_all := Time.get_ticks_msec()
 	_apply_controls()
-	if use_track and not _has_flag("--no-track"):
+	if expects_track():
 		await _load_track_staged(on_stage)
 	_apply_controls()
 	_model = _requested_model()
 	_stage(on_stage, "读取车辆数据 %s…" % _model)
 	await get_tree().process_frame
 	var t_data := Time.get_ticks_msec()
-	_data_path = _resolve_car_data(_model)
+	_data_path = await _resolve_car_data(_model)
 	if _data_path == "":
 		_load_error = "找不到 Assetto Corsa 车辆数据：%s\n请把 AC 的 data.acd 拷到手机，点『选择 data.acd』；桌面上也可设置 RUSTYAC_CAR_DATA 或 AC_ROOT" % _model
 		Log.info("car data missing for " + _model)
@@ -137,7 +139,7 @@ func _apply_controls() -> void:
 func _load_track_staged(on_stage: Callable) -> void:
 	var folder: String = await _resolve_track_folder_staged(on_stage)
 	if folder == "":
-		Log.info("track: none found, using oval ground")
+		Log.info("track: requested Spa could not be installed or found")
 		return
 	_stage(on_stage, "载入赛道物理…")
 	await get_tree().process_frame
@@ -145,10 +147,11 @@ func _load_track_staged(on_stage: Callable) -> void:
 	var err := str(_physics.load_track(folder, track_layout))
 	Log.info("load_track('%s') err='%s' in %d ms" % [folder, err, Time.get_ticks_msec() - t0])
 	if err != "":
-		push_warning("rustyAC 赛道加载失败，改用椭圆地面：" + err)
+		push_warning("rustyAC 赛道加载失败：" + err)
 		return
 	var info: Dictionary = _physics.get_track_info()
 	_track_loaded = bool(info.get("loaded", false))
+	_track_source = folder if _track_loaded else ""
 	_track_name = str(info.get("name", ""))
 	_track_length = float(info.get("length", 0.0))
 	if bool(info.get("has_spawn", false)):
@@ -343,6 +346,9 @@ func reset_to(pos: Vector3, yaw: float) -> void:
 func is_loaded() -> bool:
 	return _loaded
 
+func expects_track() -> bool:
+	return use_track and not _has_flag("--no-track")
+
 func has_track() -> bool:
 	return _track_loaded
 
@@ -511,6 +517,15 @@ func _resolve_car_data(model: String) -> String:
 	var direct := OS.get_environment("RUSTYAC_CAR_DATA")
 	if direct != "":
 		return direct
+	# Built-in product content has a separate verified cache. Legacy one-time copies
+	# can contain truncated data/model files and must not override the bundled 911.
+	var source: String = "res://car_data/" + model
+	if FileAccess.file_exists(source.path_join(BundledCache.INVENTORY)):
+		var installed: String = await BundledCache.ensure_directory(source, "user://bundled_car_data/" + model)
+		if installed.is_empty():
+			Log.info("bundled car verification failed: " + model)
+			return ""
+		return installed.path_join("data")
 	# 1) Data the player installed into user://car_data/<model>/ (data.acd or data/car.ini):
 	#    on Android this is the only source; on desktop it overrides the AC install.
 	var user_dir := "user://car_data/%s" % model
