@@ -1,39 +1,38 @@
 # Current handoff — 2026-12-31
 
-Priority: repair the user's rejected APK before further feature work. Android product remains Porsche 911 GT3 R 2016 + Spa; the fixture oval and other vehicles are not the acceptance target.
+## Delivered Android repair
 
-## Rejected delivery
+APK: workspace `exports/line-practice-mvp-v0.8.4.apk` (156,005,021 bytes), package `com.linepractice.mvp`, version code 16.
 
-- APK: workspace `exports/line-practice-mvp-v0.8.3.apk`, source `9f9d0fa`.
-- SHA-256: `1770e8f7f4662581f091dd070545507b27128a5fb579f3460fafa7faf6d200cb`.
-- Actions run `52762022778` succeeded, but the user reports only the fixture car/track. Do not treat CI success as Android acceptance.
-- `py -3 tools/verify_apk.py ../exports/line-practice-mvp-v0.8.3.apk` reproduces 65 inventory/export errors. AC CSVs became translation tables, their original files disappeared, and generated sidecars changed. Spa installation from the exported assets fails. The user's 911 fallback has not been diagnosed on the physical device.
-- Evidence: `.local/repro/apk-content-before.log`, `.local/repro/apk-bundle.log`, `.local/delivery/android-0.8.3-52762022778/`.
+- Source: `a1022015fb831690411f738e1380e203ecf8f77f` on `fix/android-bundled-content-0.8.4`.
+- Successful Actions run: `52958377229`.
+- APK SHA-256: `f3b4e7e398b3c63af739b6133e9c4eee0d6797662c8fca8617113b6fd26f15f4`.
+- Signer unchanged and verified by CI: `356dfbf078bcb6cab95a57349571eb1ac8762969cff61f89999a13f15e3e990a`.
+- Evidence: `.local/delivery/android-0.8.4-52958377229/`, including `delivery.json`, CI logs, verification artifacts and actual final-APK viewport captures.
 
-## Active repair
+The user rejected 0.8.3 because the phone showed only fixture content. That APK remains historical evidence; do not recommend it. The first 0.8.4 candidate (`e229423`, Actions `52887015963`) is also historical evidence: graphical review found the marker-cube blocker before delivery. Use the `a102201` APK above.
 
-Branch: `fix/android-bundled-content-0.8.4`, Android version 0.8.4 / code 16.
+## Root causes and fixes
 
-- Protect raw AC CSVs with the keep importer before the first editor import; omit editor sidecars from inventories.
-- Use a verified, separate built-in car cache rather than trusting legacy one-time data/model copies.
-- Require successful 911/Spa data and visual loads; show a recoverable error screen instead of the fixture scene on failure.
-- Exercise the real menu/start path and assert that content comes from the bundled caches, never a desktop AC fallback.
-- Fix the menu quality-control indentation that orphaned controls and leaked resources on menu exit.
-- Validate the final exported APK's complete inventories and run its compiled scripts/assets using the host extension. Cover fresh launch and damaged-cache recovery.
+1. Godot imported AC CSV simulation data as translation tables, dropping the originals during APK export. The Spa inventory also included editor sidecars whose exported bytes changed. Installing Spa from the old APK deterministically failed. Protect CSVs before import, inventory raw content only, and check all inventoried bytes in the final exported APK.
+2. Legacy car copies trusted file existence. Built-in 911 data/model files now use a separate verified transactional cache. The specific 911 failure on the user's physical phone has not been independently diagnosed.
+3. Spa KN5 locator nodes (`AC_PIT_*`, `AC_START_*`, `AC_HOTLAP_START_*`, `AC_TIME_*`) carried visible unit-cube meshes using asphalt. Batching placed a cube 0.612 m in front of the driver. The native visual importer excludes those exact locator subtrees; physics and spawn/reset transforms are unchanged. Regenerated lite/perf packs each remove 672 locator triangles. Lite: 79 meshes / 663,622 triangles; perf: 86 meshes / 1,466,558 triangles. Only manifest, inventory and one binary mesh changed per pack.
+4. Requested product loads now retain an explicit error screen on data/model failure. The fixture scene is not presented as a successful 911 + Spa load. Menu quality controls no longer become orphaned due to incorrect indentation.
 
-Local Windows command `pwsh -File tools/verify.ps1`: all 11 checks pass.
+## Evidence and limits
 
-The first 0.8.4 candidate (`e229423`, Actions `52887015963`) succeeded, with 315 exported assets verified and both cold/upgrade scenarios passing. Its APK is retained under `.local/delivery/android-0.8.4-52887015963/apk/`, not delivered as the final package. Graphical inspection found that visible Spa locator cubes had been batched into asphalt; one blocked the cockpit 0.612 m ahead. Native visual import now excludes those locator subtrees only. The physical track and spawn/reset transforms are unchanged. `native/build_windows.ps1` succeeded; native tests: 3/3 passed. Regenerated lite/perf packs differ in only manifest, inventory and one binary mesh per pack. New triangle counts: lite 663,622; perf 1,466,558. The real menu/mobile test now checks cockpit clearance and passes. Both qualities' actual source viewport captures show the road and 911; `.local/delivery/android-0.8.4-marker-repair/source-viewport/`.
+- `native/build_windows.ps1`: built/deployed renderer DLL; digest checked. Native tests: 3/3 passed.
+- `tools/verify.ps1`: Windows 11/11 passed on the final source; CI Linux 11/11 passed. The real menu/start path requires built-in caches, actual car/track visuals and clear cockpit space.
+- `tools/verify_apk.py`: 315 raw files in the downloaded final APK match inventories. Binary manifest: version 0.8.4, code 16, correct package. Local copied APK matches CI digest/source.
+- `tools/verify_apk_runtime.py ... --graphics`: final exported scripts/assets with a Windows host extension, lite and perf, cold-start and damaged-cache recovery all passed. Chase/cockpit captures were viewed.
+- `.local/repro/test_apk_touch_drive.gd` was added only to the isolated extracted fixture. A real touch event on the displayed GAS pedal drove the 911 on Spa: throttle 0.65, 22.59 m in 4 simulated seconds, 42.57 km/h, on-track true. Logs/capture in `windows-lite/touch-drive.*`.
+- Android ARM64 build, APK export/contents and signature checks passed in CI. Actual Android native startup, GPU display, hardware controls, audio, memory/performance and a full Spa lap remain unverified. Desktop host tests do not substitute for these.
+- Materials remain a simplified Godot rendering. Driver/shift animation, adjustable camera positions/FOV and real AGA support remain pending.
 
-The revised cloud build, final APK graphical checks, and delivery still need to be recorded.
+## Resume
 
-## Next actions
+Prioritize the user's feedback from installing 0.8.4. Do not claim Android acceptance or an entire completed port. Keep original Porsche 911 GT3 R 2016 + Spa as the product; other vehicles/oval are fixtures. Preserve all current work and the existing untracked `shot_lite.png.import`.
 
-1. Commit/push the marker-cube renderer/pack repair and dispatch `android.yml` again for this branch. Do not deliver the first `e229423` candidate.
-2. Inspect any CI failure without bypassing the new content/runtime checks.
-3. Download the new APK and verification artifacts, verify its source commit/digest/version/signer, and run the final APK runtime check with viewport captures on Windows.
-4. Deliver the new local APK path and update STATUS/HANDOFF with actual results. Physical Android start, display, controls, performance and a full Spa lap still need a device test.
+Normal GitHub DNS briefly failed; `git -c http.version=HTTP/1.1 -c http.curloptResolve=github.com:443:140.82.112.3 push` worked with TLS verification intact. No global network settings were changed. Delivery downloads used `.local/repro/download-apk-ranges.py` to work around slow single-connection transfers.
 
-Original governance backup: workspace `.workbuddy-ai/checkpoints/governance-20261230-174933/`. Preserve unrelated work, including the existing untracked `shot_lite.png.import`.
-
-Driver/shift animation, adjustable camera positions/FOV, and actual AGA mod support remain pending. Do not label the complete port finished.
+Original governance backup: workspace `.workbuddy-ai/checkpoints/governance-20261230-174933/`.
