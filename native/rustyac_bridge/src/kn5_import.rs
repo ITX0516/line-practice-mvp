@@ -65,6 +65,26 @@ pub fn classify_animatable(name: &str) -> Option<&'static str> {
 }
 
 
+/// These track authoring nodes locate spawns and timing gates. Some shipped tracks
+/// give them visible unit-cube meshes with the asphalt material, but AC never draws
+/// them. Suppress their visual subtrees before material batching; physics still reads
+/// the original KN5 and retains the same spawn/timing transforms.
+fn is_track_marker(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    for prefix in ["AC_PIT_", "AC_START_", "AC_HOTLAP_START_"] {
+        if let Some(index) = upper.strip_prefix(prefix) {
+            return !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit());
+        }
+    }
+    if let Some(timing) = upper.strip_prefix("AC_TIME_") {
+        if let Some((index, side)) = timing.rsplit_once('_') {
+            return !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit())
+                && matches!(side, "L" | "R");
+        }
+    }
+    false
+}
+
 /// Converts a kn5 row-vector 4x4 matrix into a Godot `Transform3D`.
 ///
 /// kn5 matrices use the row-vector convention (`w = p * M`): row 3 holds the translation,
@@ -92,6 +112,16 @@ fn ac_axes_to_godot_transform(t: Transform3D) -> Transform3D {
 #[cfg(test)]
 mod transform_tests {
     use super::*;
+
+    #[test]
+    fn track_markers_are_not_rendered_props() {
+        for name in ["AC_PIT_0", "ac_start_23", "AC_HOTLAP_START_0", "AC_TIME_2_L", "AC_TIME_0_R"] {
+            assert!(is_track_marker(name), "{name}");
+        }
+        for name in ["AC_CREW_0_LODA", "AC_PIT_BUILDING", "AC_START_LIGHT", "AC_TIME_CLOCK", "asph", "DOOR_L"] {
+            assert!(!is_track_marker(name), "{name}");
+        }
+    }
 
     #[test]
     fn kn5_rows_become_basis_columns() {
@@ -300,7 +330,8 @@ pub fn import_kn5(parent: &mut Gd<Node>, path: &std::path::Path, base_name: &str
     let mut groups: BTreeMap<(Option<usize>, u32), Group> = BTreeMap::new();
     let mut active = Vec::with_capacity(kn5.nodes.len());
     for (node_index, node) in kn5.nodes.iter().enumerate() {
-        let enabled = node.active && node.parent.map(|p| active[p]).unwrap_or(true);
+        let enabled = node.active && node.parent.map(|p| active[p]).unwrap_or(true)
+            && (glossy || !is_track_marker(node.name.game_text()));
         active.push(enabled);
         let Some(info) = &node.mesh else { continue };
         if !enabled || !info.is_visible || !info.is_renderable

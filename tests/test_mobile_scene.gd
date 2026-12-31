@@ -82,8 +82,11 @@ func _run() -> void:
 		await process_frame
 		var camera: Camera3D = main.get_node("Camera3D")
 		ok = camera.global_position.is_finite() and camera.fov > 10.0 and camera.fov < 150.0 and ok
-		if int(main.get("_cam_index")) == 5 and not capture_path.is_empty():
-			ok = await _capture(capture_path.get_basename() + "-cockpit.png") and ok
+		if int(main.get("_cam_index")) == 5:
+			main._update_camera(0.0)
+			ok = _cockpit_track_clear(camera, track_meshes) and ok
+			if not capture_path.is_empty():
+				ok = await _capture(capture_path.get_basename() + "-cockpit.png") and ok
 	var audio: Node = main.get("_audio")
 	for player: AudioStreamPlayer in audio.get("_on_players") + audio.get("_off_players"):
 		ok = player.stream != null and ok
@@ -116,3 +119,25 @@ func _collect(node: Node, out: Array[MeshInstance3D]) -> void:
 		out.append(node)
 	for child: Node in node.get_children():
 		_collect(child, out)
+
+## Authoring marker cubes around spawn points must not become rendered asphalt.
+## An opaque track triangle within 1 m ahead of the driver reproduces the blocked view.
+func _cockpit_track_clear(camera: Camera3D, meshes: Array[MeshInstance3D]) -> bool:
+	var start: Vector3 = camera.global_position
+	var end: Vector3 = start - camera.global_basis.z.normalized()
+	for mesh: MeshInstance3D in meshes:
+		var material: BaseMaterial3D = mesh.material_override
+		if material == null or material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			continue
+		var local_start: Vector3 = mesh.to_local(start)
+		var local_end: Vector3 = mesh.to_local(end)
+		if mesh.get_aabb().intersects_segment(local_start, local_end) == null:
+			continue
+		var faces: PackedVector3Array = mesh.mesh.get_faces()
+		for triangle: int in range(0, faces.size(), 3):
+			var hit: Variant = Geometry3D.segment_intersects_triangle(local_start, local_end, faces[triangle], faces[triangle + 1], faces[triangle + 2])
+			if hit != null:
+				print("COCKPIT_CLEARANCE_FAIL mesh=%s distance=%.3f" % [mesh.name, local_start.distance_to(hit)])
+				return false
+	print("COCKPIT_CLEARANCE_OK")
+	return true
